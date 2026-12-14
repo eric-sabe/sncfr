@@ -118,7 +118,7 @@ Order: H → P0 → P1 → P2 → P2.5 → P5 → P9/P9.5 → P10. P3 → P4 →
 | S | Live API spike on a developer instance, ADR-0006 (gates P7) | Planned |
 | P1 | HTML to Markdown, Markdown to HTML, editor-profile sanitizer, `kb convert` | Done |
 | P2 | Canonical comparison, `kb validate` | Done |
-| P3 | Pack `[kb]` section, version resolution, `kb pull`, attachments, template and wiki export, push-target resolution | Planned |
+| P3 | Pack `[kb]` section, version resolution, `kb pull`, attachments, template and wiki export, push-target resolution | Done |
 | P4 | `kb status`, `kb diff`, conflict detection, `kb refresh` | Planned |
 | P5 | Bulk export with resume | Planned |
 | P6 | `kb push` dry-run, `doctor` KB lines | Planned |

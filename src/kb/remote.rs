@@ -515,6 +515,178 @@ pub async fn fetch_attachments(
     Ok(items)
 }
 
+/// Resolves the unique editable draft push target for `baseline` (KB-PUSH-4, NA-KB-3, NA-KB-18, CT-KB-109).
+pub fn resolve_push_target<'a>(
+    baseline: &KbVersionRow,
+    all_versions: &'a [KbVersionRow],
+    editable_states: &[String],
+) -> Result<&'a KbVersionRow, SncfrError> {
+    let editable: BTreeSet<String> = editable_states
+        .iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty() && s != "published")
+        .collect();
+
+    // Check for any editable record with the same number in a different knowledge base (CT-KB-85).
+    let foreign: Vec<&KbVersionRow> = all_versions
+        .iter()
+        .filter(|r| {
+            r.number == baseline.number
+                && r.knowledge_base_sys_id != baseline.knowledge_base_sys_id
+                && editable.contains(&r.workflow_state)
+        })
+        .collect();
+    if !foreign.is_empty() {
+        let list = foreign
+            .iter()
+            .map(|r| {
+                format!(
+                    "  - {} version {} ({}, kb={} [{}], sys_id={})",
+                    r.number,
+                    r.version,
+                    r.workflow_state,
+                    crate::untrusted::clean(&r.knowledge_base),
+                    r.knowledge_base_sys_id,
+                    r.sys_id
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        return Err(SncfrError::KbError {
+            code: ErrorCode::KbIdentityMismatch,
+            message: format!(
+                "Found editable record(s) for {} in another knowledge base:\n{list}",
+                baseline.number
+            ),
+            remediation: Some(
+                "Check out a draft in the baseline article's own knowledge base.".to_string(),
+            ),
+        });
+    }
+
+    let candidates: Vec<&KbVersionRow> = all_versions
+        .iter()
+        .filter(|r| {
+            r.number == baseline.number
+                && r.knowledge_base_sys_id == baseline.knowledge_base_sys_id
+                && r.class == baseline.class
+                && r.article_type == baseline.article_type
+                && r.workflow_state != "published"
+                && editable.contains(&r.workflow_state)
+        })
+        .collect();
+
+    match candidates.as_slice() {
+        [one] => Ok(*one),
+        [] => {
+            let versions_summary = all_versions
+                .iter()
+                .filter(|r| r.knowledge_base_sys_id == baseline.knowledge_base_sys_id)
+                .map(|r| format!("{} {}", r.version, r.workflow_state))
+                .collect::<Vec<_>>()
+                .join(", ");
+            Err(SncfrError::KbError {
+                code: ErrorCode::NoEditableVersion,
+                message: format!(
+                    "No editable draft of {}. Versions: {versions_summary}.\n\
+                     A draft is created by Check out in ServiceNow, by the knowledge base owner or a manager\n\
+                     (ask them if you cannot). If a version is in review, wait for it to be published or\n\
+                     returned to draft.",
+                    baseline.number
+                ),
+                remediation: Some(
+                    "Check out a draft version in ServiceNow, then re-run `sncfr kb push`."
+                        .to_string(),
+                ),
+            })
+        }
+        many => {
+            let list = many
+                .iter()
+                .map(|r| {
+                    format!(
+                        "  - version {} ({}, sys_id={})",
+                        r.version, r.workflow_state, r.sys_id
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            Err(SncfrError::KbError {
+                code: ErrorCode::KbAmbiguousVersion,
+                message: format!(
+                    "Multiple editable versions found for {}:\n{list}",
+                    baseline.number
+                ),
+                remediation: Some(
+                    "Resolve the duplicate draft in ServiceNow before pushing.".to_string(),
+                ),
+            })
+        }
+    }
+}
+
+/// Result of comparing a draft version against the baseline record (KB-PUSH-5, CT-KB-41b, CT-KB-106).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DraftComparison {
+    pub body_changed: bool,
+    pub metadata_changed: bool,
+    pub matches_baseline: bool,
+}
+
+/// Maps draft attachment `sys_id`s back to baseline `sys_id`s when file name, size, and SHA-256
+/// match (F-7 checkout copies attachments under new sys_ids; KB-PUSH-5, CT-KB-41b, CT-KB-106).
+pub fn match_draft_attachments(
+    draft_atts: &[RemoteAttachment],
+    baseline_entries: &[crate::kb::model::AttachmentEntry],
+) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    for d in draft_atts {
+        let d_hash = match &d.hash {
+            Some(h) if !h.is_empty() => h.as_str(),
+            _ => continue,
+        };
+        if let Some(base) = baseline_entries.iter().find(|b| {
+            let base_remote = b
+                .remote_name
+                .as_deref()
+                .unwrap_or_else(|| b.local.strip_prefix("assets/").unwrap_or(&b.local));
+            base_remote == d.file_name
+                && b.size == d.size_bytes
+                && b.sha256.as_deref() == Some(d_hash)
+        }) {
+            map.insert(
+                d.sys_id.to_ascii_lowercase(),
+                base.sys_id.to_ascii_lowercase(),
+            );
+        }
+    }
+    map
+}
+
+/// Compares `draft` against `baseline` after mapping checkout-copied attachment `sys_id`s (KB-PUSH-5).
+pub fn compare_draft_against_baseline(
+    draft: &KbVersionRow,
+    baseline: &KbVersionRow,
+    draft_to_base_att: &BTreeMap<String, String>,
+) -> DraftComparison {
+    let mut normalized_draft_body = draft.body.clone().unwrap_or_default();
+    for (draft_id, base_id) in draft_to_base_att {
+        normalized_draft_body = normalized_draft_body.replace(draft_id, base_id);
+        normalized_draft_body =
+            normalized_draft_body.replace(&draft_id.to_ascii_uppercase(), base_id);
+    }
+    let base_body = baseline.body.as_deref().unwrap_or("");
+    let body_changed = crate::kb::canonical::canonical_hash(&normalized_draft_body)
+        != crate::kb::canonical::canonical_hash(base_body);
+    let metadata_changed = draft.short_description != baseline.short_description
+        || draft.extra_fields != baseline.extra_fields;
+    DraftComparison {
+        body_changed,
+        metadata_changed,
+        matches_baseline: !body_changed && !metadata_changed,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -573,5 +745,92 @@ mod tests {
         let err = select_version(&rows, "KB0001234", None).unwrap_err();
         assert_eq!(err.code(), ErrorCode::KbAmbiguousVersion);
         assert!(err.to_string().contains("different knowledge bases"));
+    }
+
+    /// CT-KB-109: Push-target resolution: one draft; none; two; foreign draft in another KB.
+    #[test]
+    fn ct_kb_109_push_target_resolution() {
+        let base = mk_row("bbb", "2.0", "published", true, "kb1");
+        let draft = mk_row("ccc", "2.01", "draft", false, "kb1");
+        let draft2 = mk_row("ddd", "2.02", "draft", false, "kb1");
+        let foreign = mk_row("eee", "2.01", "draft", false, "kb2");
+        let editable = vec!["draft".to_string()];
+
+        // One draft -> ok
+        let one_draft = [base.clone(), draft.clone()];
+        let target = resolve_push_target(&base, &one_draft, &editable).unwrap();
+        assert_eq!(target.sys_id, "ccc");
+
+        // None -> exit 5 NO_EDITABLE_VERSION
+        let none = resolve_push_target(&base, std::slice::from_ref(&base), &editable).unwrap_err();
+        assert_eq!(none.code(), ErrorCode::NoEditableVersion);
+        assert!(none.to_string().contains("2.0 published"));
+
+        // Two drafts -> exit 2 KB_AMBIGUOUS_VERSION
+        let two =
+            resolve_push_target(&base, &[base.clone(), draft, draft2], &editable).unwrap_err();
+        assert_eq!(two.code(), ErrorCode::KbAmbiguousVersion);
+
+        // Foreign draft in another KB -> exit 2 KB_IDENTITY_MISMATCH
+        let f_err = resolve_push_target(&base, &[base.clone(), foreign], &editable).unwrap_err();
+        assert_eq!(f_err.code(), ErrorCode::KbIdentityMismatch);
+    }
+
+    /// CT-KB-41b (no conflict) & CT-KB-106: Checkout-copied attachments compare equal when hashes match,
+    /// and different when bytes or `short_description` differ.
+    #[test]
+    fn ct_kb_41b_and_106_draft_comparison_with_attachment_mapping() {
+        let mut base = mk_row("bbb", "2.0", "published", true, "kb1");
+        base.body = Some(
+            "<p><img src=\"/sys_attachment.do?sys_id=1a2b0000000000000000000000000001\"></p>"
+                .into(),
+        );
+
+        let mut draft = mk_row("ccc", "2.01", "draft", false, "kb1");
+        draft.body = Some(
+            "<p><img src=\"/sys_attachment.do?sys_id=2a2b0000000000000000000000000001\"></p>"
+                .into(),
+        );
+
+        let base_entries = vec![crate::kb::model::AttachmentEntry {
+            sys_id: "1a2b0000000000000000000000000001".into(),
+            local: "assets/net.png".into(),
+            remote_name: None,
+            content_type: "image/png".into(),
+            size: 100,
+            sha256: Some("deadbeef".into()),
+            referenced: true,
+            missing: None,
+        }];
+        let draft_atts_same = vec![RemoteAttachment {
+            sys_id: "2a2b0000000000000000000000000001".into(),
+            file_name: "net.png".into(),
+            content_type: "image/png".into(),
+            size_bytes: 100,
+            hash: Some("deadbeef".into()),
+        }];
+        let map_same = match_draft_attachments(&draft_atts_same, &base_entries);
+        let cmp_same = compare_draft_against_baseline(&draft, &base, &map_same);
+        assert!(cmp_same.matches_baseline);
+
+        // CT-KB-106: same name & size, different bytes (hash) -> does not map -> conflict!
+        let draft_atts_diff = vec![RemoteAttachment {
+            sys_id: "2a2b0000000000000000000000000001".into(),
+            file_name: "net.png".into(),
+            content_type: "image/png".into(),
+            size_bytes: 100,
+            hash: Some("cafebabe".into()),
+        }];
+        let map_diff = match_draft_attachments(&draft_atts_diff, &base_entries);
+        let cmp_diff = compare_draft_against_baseline(&draft, &base, &map_diff);
+        assert!(!cmp_diff.matches_baseline);
+        assert!(cmp_diff.body_changed);
+
+        // CT-KB-106: short_description edited -> metadata_changed!
+        let mut draft_meta = draft.clone();
+        draft_meta.short_description = "Edited by colleague".into();
+        let cmp_meta = compare_draft_against_baseline(&draft_meta, &base, &map_same);
+        assert!(!cmp_meta.matches_baseline);
+        assert!(cmp_meta.metadata_changed);
     }
 }
