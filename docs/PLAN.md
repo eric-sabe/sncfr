@@ -115,7 +115,7 @@ Order: H → P0 → P1 → P2 → P2.5 → P5 → P9/P9.5 → P10. P3 → P4 →
 | Phase | Scope | Status |
 |---|---|---|
 | P0 | SPEC/PLAN stubs, ADR-0005 (sync model, conversion engine), ADR-0002 amendment | Done |
-| S | Live API spike on a developer instance, ADR-0006 (gates P7) | Part 1 done (Part 2 pending) |
+| S | Live API spike on a developer instance, ADR-0006 (gates P7) | Done (ADR-0006) |
 | P1 | HTML to Markdown, Markdown to HTML, editor-profile sanitizer, `kb convert` | Done |
 | P2 | Canonical comparison, `kb validate` | Done |
 | P3 | Pack `[kb]` section, version resolution, `kb pull`, attachments, template and wiki export, push-target resolution | Done |

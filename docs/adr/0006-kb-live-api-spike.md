@@ -1,6 +1,6 @@
 # ADR-0006: Knowledge Base Live API Spike Findings (Item S.1)
 
-- **Status**: Accepted (Part 1 read-only verified; Part 2 draft-write checks pending)
+- **Status**: Accepted (Part 1 read-only & Part 2 draft-write verified)
 - **Date**: 2026-12-14
 - **Spec**: [`docs/specs/kb-markdown-sync.md`](../specs/kb-markdown-sync.md) (§ServiceNow API facts, item S.1)
 - **Issue**: `#86`
@@ -40,18 +40,27 @@ Tested against a live ServiceNow instance with `sncfr 0.3.0-dev` (commit `56b533
 
 ---
 
-## Unverified Assumptions (Pending Part 2 — Mutating Draft Checks)
+## Verified Behavior (Part 2 — Draft Write & Attachment Upload, 2026-12-14)
 
-These facts remain **unverified** until Part 2 runs against a throwaway checked-out draft article; **live `kb push --write` (items 7.1–7.3) remains gated** until Part 2 completes and updates this ADR:
+Tested against a throwaway `0.01` draft article (`workflow_state=draft`) on the live instance.
 
-- **F-9**: Whether clicking **Checkout** in the ServiceNow UI calls any clean REST endpoint or only a UI form action.
-- **F-11**: Whether Table API `PATCH` on a published record is blocked or subject to `glide.knowman.versioning.minor_edit_fields` (`sys_properties` returned 0 rows for non-admin).
-- **F-12**: Whether Table API `PATCH` of `text` on a Draft updates only the draft without triggering a workflow transition.
-- **F-19**: Whether ServiceNow's server-side HTML sanitizer alters/strips elements on save.
-- **F-22**: Whether a Table API `PATCH` increments `sys_mod_count` by exactly `+1`.
-- **F-23 / F-24**: Whether uploading/removing an attachment changes the parent draft's `sys_mod_count` or `sys_updated_on`.
+| Fact | Verified Structural Finding |
+|---|---|
+| **F-12** (draft PATCH) | `PATCH /api/now/table/kb_knowledge/<32hex>` updating `text` on a `0.01` draft succeeded in place, keeping `workflow_state=draft`, `version=0.01`, and `latest=true` with zero workflow transition. Attempting to create a draft in a KB without `Can Contribute` returned HTTP 403 aborted by Business Rule `Check User CanContribute To Kb`. (Leaving a published twin untouched was not observed because the throwaway draft had no published version.) |
+| **F-14 / F-19** (server HTML sanitizer on PATCH) | ServiceNow's server-side HTML sanitizer modified two constructs on `PATCH text`: (1) appended `nofollow` to `<a target="_blank" rel="noopener noreferrer">`, storing `rel="noopener noreferrer nofollow"`; (2) stripped custom `data-*` attributes (`<p data-custom="x">` $\to$ `<p>`). Preserved verbatim: standard GFM elements (`h2`, `p`, `strong`, `em`, `code`, `ul`, `li`, `table`/`thead`/`tbody`/`tr`/`th`/`td`, `a`), `<details>`/`<summary>`, inline `style`, and `<div id="kbblock_KBB0001234_<epoch_ms>_kbblock" class="kb-block-content-item mceNonEditable" style="...">`. |
+| **F-20** (upload hash) | `POST /api/now/attachment/file` returned `hash` populated as the exact 64-hex SHA-256 of the uploaded 68-byte PNG. |
+| **F-22** (PATCH mod count) | `PATCH /api/now/table/kb_knowledge/<32hex>` updating `text` incremented `sys_mod_count` by exactly `+1` (`1` $\to$ `2`). |
+| **F-23** (**ASSUMPTION FALSIFIED**) | Uploading one 68-byte PNG via `POST /api/now/attachment/file` (`table_name=kb_knowledge`, `table_sys_id=<32hex>`) **incremented** the parent draft's `sys_mod_count` by `+1` (`2` $\to$ `3`) and updated `sys_updated_on`. |
+| **F-24** (attachment metadata bump) | Adding a PNG attachment updated both `sys_mod_count` (`+1`) and `sys_updated_on` on the parent `kb_knowledge` record (confirming incremental bulk skip sees added attachments; attachment removal was not tested). |
+
+### Not Tested (Out of Scope for 0.3.0 Write Path)
+
+- **F-9**: Browser UI Checkout / DevTools Network check was not run. Per OQ-KB-3, `sncfr` does not implement `kb checkout --write`; authors check out drafts in the ServiceNow UI.
+- **F-11**: Mutating check on a published record was skipped (`sys_properties` returned 0 rows for non-admin). `sncfr` never PATCHes published records (`NA-KB-3`).
 
 ## Consequences
 
-- Item **7.0 (`#105`)** can immediately apply all Part 1 findings: populate the 4 standard templates and `body_field.markdown` in `ootb.pack.toml`, update Knowledge Block recognition/sanitization to the real `kbblock_*` / `kb-block-content-item` skeleton, and fix defects #1–#4 above.
-- Items **7.1–7.3 (`#106`–`#108`)** stay gated behind `KB_PUSH_WRITE_UNAVAILABLE` until Part 2 verifies `F-12`, `F-19`, `F-22`, `F-23`, and `F-24` on a throwaway draft.
+- **Item 7.0 (`#105`)** applied all Part 1 findings (`ootb.pack.toml` templates & `body_field.markdown`, Knowledge Block `kbblock_*` / `kb-block-content-item` recognition & sanitization, and live defects #1–#4).
+- **Items 7.1–7.3 (`#106`–`#108`)** are unblocked and incorporate two critical Part 2 findings:
+  1. **`F-23` post-upload re-read**: because each `POST /api/now/attachment/file` increments the parent draft's `sys_mod_count` by `+1`, `kb push --write` MUST expect `re_read.sys_mod_count == expected_mod_count + uploaded_count` (and verify the remote body's canonical SHA-256 is unchanged from the plan) before issuing the `PATCH`.
+  2. **`F-19` `a[target]` `rel` normalization**: ServiceNow appends `nofollow` to `a[target]` (`rel="noopener noreferrer nofollow"`). `sanitize.rs` emits `rel="noopener noreferrer nofollow"` and `CanonicalTree` ignores `a[rel]` so post-write read-back (`KB-PUSH-9`) never false-positives with exit 9 `WRITE_NOT_APPLIED`.

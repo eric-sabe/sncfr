@@ -1,6 +1,6 @@
 # ServiceNow Knowledge Base API Integration Notes
 
-Summary of verified ServiceNow Table API & Attachment API behavior for `sncfr kb` (derived from [`docs/adr/0006-kb-live-api-spike.md`](../adr/0006-kb-live-api-spike.md), item S.1 Part 1).
+Summary of verified ServiceNow Table API & Attachment API behavior for `sncfr kb` (derived from [`docs/adr/0006-kb-live-api-spike.md`](../adr/0006-kb-live-api-spike.md), item S.1 Parts 1 & 2).
 
 ## `kb_knowledge` Schema & Field Shapes
 
@@ -41,3 +41,9 @@ Template body columns are omitted when querying `kb_knowledge` directly; reads a
 - **`sys_attachment.hash`**: Populated and readable by non-admins; verified to equal the exact lowercase hex SHA-256 of the attachment bytes.
 - **Download side-effects**: `GET /api/now/attachment/<sys_id>/file` does not change `sys_view_count` or `sys_mod_count` and writes no `sysevent` row.
 - **Read restrictions**: Article-level fields `roles`, `can_read_user_criteria`, and `cannot_read_user_criteria` are readable on `kb_knowledge`. KB-level criteria live in `kb_uc_can_read_mtom` and `kb_uc_cannot_read_mtom` (typically 403 for non-admins); when article-level fields are empty and those M2M tables are unreadable, `read_restricted` is recorded as `unknown`.
+
+## Draft Writes & Attachment Uploads (`F-12`, `F-19`, `F-22`, `F-23`, `F-24`)
+
+- **Draft `PATCH`**: `PATCH /api/now/table/kb_knowledge/<sys_id>` (or `<sys_class_name>/<sys_id>` for templates) updates the draft in place with zero workflow transition and increments `sys_mod_count` by exactly `+1` (`F-12`, `F-22`). Writing to a KB without `Can Contribute` returns HTTP 403 (`Check User CanContribute To Kb`).
+- **Server-side HTML sanitizer (`F-19`)**: ServiceNow appends `nofollow` to `a[target]` (`rel="noopener noreferrer nofollow"`) and strips custom `data-*` attributes, while preserving standard GFM elements and Knowledge Block `<div id="kbblock_..." class="kb-block-content-item mceNonEditable">` markup verbatim.
+- **Attachment upload side-effect (`F-23`, `F-24`)**: Each `POST /api/now/attachment/file` (`table_name=kb_knowledge`, `table_sys_id=<draft_sys_id>`, `file_name=<name>`) **increments** the parent draft's `sys_mod_count` by `+1`, updates `sys_updated_on`, and populates `sys_attachment.hash` with the SHA-256 of the uploaded bytes. `kb push --write` accounts for `+uploaded_count` when re-reading the draft before `PATCH`.
