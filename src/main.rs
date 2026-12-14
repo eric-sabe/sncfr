@@ -351,7 +351,8 @@ async fn main() -> ExitCode {
             KbCommands::Pull(_)
             | KbCommands::Status(_)
             | KbCommands::Diff(_)
-            | KbCommands::Refresh(_) => {}
+            | KbCommands::Refresh(_)
+            | KbCommands::Push(_) => {}
         },
         Commands::Recipe(sncfr::cli::RecipeCommands::List) => {
             let recipes = sncfr::recipe::list(sncfr::pack::active());
@@ -752,6 +753,27 @@ async fn execute_authenticated_command(
                     &args.target,
                     args.mark_merged,
                     &root,
+                    &sncfr::pack::active().kb,
+                    resolved_output,
+                )
+                .await
+            }
+            KbCommands::Push(args) => {
+                let root = sncfr::kb::validate::resolve_kb_root(
+                    kb_args.root.as_deref(),
+                    profile.kb_root.as_deref(),
+                );
+                let opts = sncfr::kb::push::PushPlanOptions {
+                    write: args.write,
+                    plan: args.plan.clone(),
+                    accept_loss: args.accept_loss.clone(),
+                    show_html: args.show_html,
+                };
+                sncfr::kb::push::execute_kb_push(
+                    &client,
+                    &args.target,
+                    &root,
+                    &opts,
                     &sncfr::pack::active().kb,
                     resolved_output,
                 )

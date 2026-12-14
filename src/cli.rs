@@ -202,6 +202,31 @@ pub enum KbCommands {
 
     /// Fetch remote KB changes into `.snkb-remote/` or mark manual merge complete (KB-CONF-4, 5)
     Refresh(KbRefreshArgs),
+
+    /// Preview (dry-run) or save a KB revision to an editable draft version (KB-PUSH-1..15)
+    Push(KbPushArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct KbPushArgs {
+    /// KB article number or directory path
+    pub target: String,
+
+    /// Commit the planned revision to the draft version (requires `--plan`; gated until P7)
+    #[arg(short, long)]
+    pub write: bool,
+
+    /// Plan SHA-256 hash printed by the dry-run preview (required with `--write`)
+    #[arg(long, value_name = "SHA256")]
+    pub plan: Option<String>,
+
+    /// Explicit roundtrip/sanitizer finding IDs to accept (comma-separated; never `*` or `local` IDs)
+    #[arg(long, value_delimiter = ',', value_name = "ID,...")]
+    pub accept_loss: Vec<String>,
+
+    /// Print the full sanitized HTML in the dry-run preview (fenced)
+    #[arg(long)]
+    pub show_html: bool,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -397,6 +422,10 @@ impl Commands {
                 args.write
             }
             Self::Catalog(CatalogCommands::Order(args)) => args.write,
+            Self::Kb(KbArgs {
+                command: KbCommands::Push(args),
+                ..
+            }) => args.write,
             _ => false,
         }
     }

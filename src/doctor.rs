@@ -18,6 +18,14 @@ pub struct CapabilityCheck {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KbDoctorLine {
+    pub check: String,
+    pub status: String, // "pass" | "warn" | "fail"
+    pub requirement: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DoctorReport {
     pub healthy: bool,
     pub profile: String,
@@ -40,6 +48,9 @@ pub struct DoctorReport {
     /// different label).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pack_drift: Vec<String>,
+    /// Knowledge Base (`sncfr kb`) capability lines (KB-STAT-4, CT-KB-110).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kb_checks: Vec<KbDoctorLine>,
 }
 
 const fn default_true() -> bool {
@@ -313,6 +324,8 @@ pub async fn execute_doctor_with(
         .find(|c| c.resource == "table:task")
         .is_some_and(|c| c.accessible);
 
+    let kb_checks = probe_kb_capabilities(client, &pack.kb).await;
+
     Ok(DoctorReport {
         healthy: task_accessible,
         profile: profile.name.clone(),
@@ -330,7 +343,157 @@ pub async fn execute_doctor_with(
         capability_record,
         pack_binds_instance: pack.binds(&profile.instance_key),
         pack_drift,
+        kb_checks,
     })
+}
+
+/// Probes Knowledge Base capabilities for `sncfr doctor` (KB-STAT-4, CT-KB-110).
+async fn probe_kb_capabilities(
+    client: &ReadOnlyClient,
+    kb: &crate::pack::merged::MergedKb,
+) -> Vec<KbDoctorLine> {
+    let mut lines = Vec::new();
+    let sample_fields = format!(
+        "sys_id,{},{},{},{},{},roles,can_read_user_criteria,cannot_read_user_criteria",
+        kb.field_names.article_type,
+        kb.field_names.workflow_state,
+        kb.field_names.latest,
+        kb.field_names.knowledge_base,
+        kb.field_names.category,
+    );
+    let sample_res = client
+        .get_json::<Value>(
+            "/api/now/table/kb_knowledge",
+            &[
+                ("sysparm_limit", "1"),
+                ("sysparm_fields", sample_fields.as_str()),
+                ("sysparm_display_value", "all"),
+                ("sysparm_exclude_reference_link", "true"),
+                ("sysparm_no_count", "true"),
+            ],
+        )
+        .await;
+
+    let sample_row = match sample_res {
+        Ok(val) => {
+            lines.push(KbDoctorLine {
+                check: "kb_knowledge readable".to_string(),
+                status: "pass".to_string(),
+                requirement: "KB-EXP-1".to_string(),
+                detail: "OK".to_string(),
+            });
+            val.get("result")
+                .and_then(|r| r.as_array())
+                .and_then(|arr| arr.first())
+                .cloned()
+        }
+        Err(SncfrError::AclForbidden { .. }) => {
+            lines.push(KbDoctorLine {
+                check: "kb_knowledge readable".to_string(),
+                status: "fail".to_string(),
+                requirement: "KB-EXP-1".to_string(),
+                detail: "403 Forbidden".to_string(),
+            });
+            return lines;
+        }
+        Err(err) => {
+            lines.push(KbDoctorLine {
+                check: "kb_knowledge readable".to_string(),
+                status: "fail".to_string(),
+                requirement: "KB-EXP-1".to_string(),
+                detail: crate::untrusted::inline(&err.to_string()),
+            });
+            return lines;
+        }
+    };
+
+    if let Some(row) = &sample_row {
+        let field_cols = [
+            ("article_type", kb.field_names.article_type.as_str()),
+            ("workflow_state", kb.field_names.workflow_state.as_str()),
+            ("latest", kb.field_names.latest.as_str()),
+            ("knowledge_base", kb.field_names.knowledge_base.as_str()),
+            ("category", kb.field_names.category.as_str()),
+        ];
+        for (logical, col) in field_cols {
+            let present = row.get(col).is_some();
+            lines.push(KbDoctorLine {
+                check: format!("kb.field_names.{logical} ({col})"),
+                status: if present { "pass" } else { "warn" }.to_string(),
+                requirement: "KB-EXP-3".to_string(),
+                detail: if present {
+                    "present in sample record".to_string()
+                } else {
+                    "missing or hidden by ACL in sample record".to_string()
+                },
+            });
+        }
+
+        let restricted_cols = [
+            "roles",
+            "can_read_user_criteria",
+            "cannot_read_user_criteria",
+        ];
+        let all_restricted_readable = restricted_cols.iter().all(|c| row.get(*c).is_some());
+        lines.push(KbDoctorLine {
+            check: "read_restricted fields readable".to_string(),
+            status: if all_restricted_readable {
+                "pass"
+            } else {
+                "warn"
+            }
+            .to_string(),
+            requirement: "KB-EXP-11".to_string(),
+            detail: if all_restricted_readable {
+                "roles and user criteria readable".to_string()
+            } else {
+                "one or more restriction fields unreadable (articles will be marked unknown)"
+                    .to_string()
+            },
+        });
+
+        let sample_sys_id = crate::kb::remote::extract_dv(row, "sys_id")
+            .map(|(v, _)| v)
+            .unwrap_or_default();
+        let att_query = if sample_sys_id.is_empty() {
+            "table_name=kb_knowledge".to_string()
+        } else {
+            format!("table_name=kb_knowledge^table_sys_id={sample_sys_id}")
+        };
+        match client
+            .get_json::<Value>(
+                "/api/now/table/sys_attachment",
+                &[
+                    ("sysparm_query", att_query.as_str()),
+                    ("sysparm_limit", "1"),
+                    ("sysparm_fields", "sys_id"),
+                    ("sysparm_no_count", "true"),
+                ],
+            )
+            .await
+        {
+            Ok(_) => lines.push(KbDoctorLine {
+                check: "sys_attachment readable".to_string(),
+                status: "pass".to_string(),
+                requirement: "KB-ATT-1".to_string(),
+                detail: "OK".to_string(),
+            }),
+            Err(SncfrError::AclForbidden { .. }) => lines.push(KbDoctorLine {
+                check: "sys_attachment readable".to_string(),
+                status: "warn".to_string(),
+                requirement: "KB-ATT-1".to_string(),
+                detail: "403 Forbidden (attachments will be skipped on pull)".to_string(),
+            }),
+            Err(err) => lines.push(KbDoctorLine {
+                check: "sys_attachment readable".to_string(),
+                status: "warn".to_string(),
+                requirement: "KB-ATT-1".to_string(),
+                detail: crate::untrusted::inline(&err.to_string()),
+            }),
+        }
+    }
+
+    lines
 }
 
 /// Formats [`DoctorReport`] according to the resolved output mode.
@@ -417,6 +580,15 @@ pub fn format_doctor_report(report: &DoctorReport, format: ResolvedOutputFormat)
                     "| `{}` | `{}` | `{}` | {} |\n",
                     cap.resource, cap.status_code, cap.accessible, cap.note
                 ));
+            }
+            if !report.kb_checks.is_empty() {
+                out.push_str("\n### Knowledge Base (`sncfr kb`)\n\n| Check | Status | Requirement | Detail |\n| :--- | :--- | :--- | :--- |\n");
+                for k in &report.kb_checks {
+                    out.push_str(&format!(
+                        "| {} | {} | {} | {} |\n",
+                        k.check, k.status, k.requirement, k.detail
+                    ));
+                }
             }
             out
         }
