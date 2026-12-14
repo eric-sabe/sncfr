@@ -48,11 +48,13 @@ cargo install --git https://github.com/eric-sabe/sncfr.git
 ```
 
 > [!IMPORTANT]
-> **0.2.0** adds brownfield instance support: Instance Packs, fail-closed value checks (exit `8`), post-write checks (exit `9`), capability-aware fallbacks, `discover`, `triage`, `cmdb lookup`, and recipes. Read [Behavior changes from 0.1.x](#behavior-changes-from-01x) before upgrading. To pin a release:
+> `main` carries `0.3.0-dev` (Knowledge Base Markdown sync in development). For the latest stable release (**0.2.0**, adding Instance Packs, fail-closed value checks, post-write checks, `discover`, `triage`, `cmdb lookup`, and recipes), pin the release tag:
 >
 > ```bash
 > cargo install --git https://github.com/eric-sabe/sncfr.git --tag v0.2.0
 > ```
+>
+> Read [Behavior changes from 0.1.x](#behavior-changes-from-01x) before upgrading from 0.1.x.
 
 Cargo will download the source, compile an optimized release binary, and install it to `~/.cargo/bin/sncfr`. Verify it works:
 

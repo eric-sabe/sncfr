@@ -23,12 +23,13 @@
 - [`docs/SPEC.md`](docs/SPEC.md) — Authoritative product and technical specification for `sncfr`.
 - [`docs/PLAN.md`](docs/PLAN.md) — Phased implementation roadmap, milestones, and current status tracker.
 - [`docs/TESTING.md`](docs/TESTING.md) — Step-by-step functional testing & live instance smoke-test guide.
-- [`docs/specs/`](docs/specs/) — Release design specs (engsys Tier M/L format): normative requirement IDs, contracts, `NA-*` security invariants, `CT-*` test tables, and phase plans. Shipped: [`brownfield-instance-support.md`](docs/specs/brownfield-instance-support.md) (0.2.0). In design: [`kb-markdown-sync.md`](docs/specs/kb-markdown-sync.md) (0.3.0).
+- [`docs/specs/`](docs/specs/) — Release design specs (engsys Tier M/L format): normative requirement IDs, contracts, `NA-*` security invariants, `CT-*` test tables, and phase plans. Shipped: [`brownfield-instance-support.md`](docs/specs/brownfield-instance-support.md) (0.2.0). In progress: [`kb-markdown-sync.md`](docs/specs/kb-markdown-sync.md) (0.3.0).
 - [`docs/adr/`](docs/adr/) — Architecture Decision Records (ADRs) capturing the rationale behind core design choices:
   - [`docs/adr/0001-cdp-isolated-browser-sso.md`](docs/adr/0001-cdp-isolated-browser-sso.md) — Corporate SSO via CDP-driven isolated managed browser window + OS Keychain.
   - [`docs/adr/0002-read-only-default-validated-dry-run.md`](docs/adr/0002-read-only-default-validated-dry-run.md) — Compile-time Read-Only safety gate & Validated Dry-Run Previews.
   - [`docs/adr/0003-batch-api-ticket-dossier-and-acl-degradation.md`](docs/adr/0003-batch-api-ticket-dossier-and-acl-degradation.md) — Single-roundtrip `/api/now/batch` Ticket Dossier and graceful partial ACL degradation.
   - [`docs/adr/0004-instance-packs.md`](docs/adr/0004-instance-packs.md) — Instance Packs: per-instance facts layered over a bundled `ootb` pack, with strictest-union safety keys.
+  - [`docs/adr/0005-kb-markdown-sync.md`](docs/adr/0005-kb-markdown-sync.md) — Knowledge Base Markdown sync: local model, native Rust conversion engine, determinism, and baseline/conflict model.
 
 ---
 
