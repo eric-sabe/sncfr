@@ -7,9 +7,10 @@ all-features = true
 [advisories]
 version = 2
 ignore = [
-    # serde_yaml 0.9 is archived upstream; pre-parse size/alias/tag guards are enforced in
-    # src/kb/model.rs and replacement is tracked post-0.3.0 (ADR-0005).
-    "RUSTSEC-2024-0320",
+    # Pre-existing chrono dependency marked unmaintained; tracked for post-0.3.0 migration to jiff/time.
+    "RUSTSEC-2026-0543",
+    # Stack overflow in Url::origin() on nested blob: URLs (url 2.5.8, MSRV-pinned); sncfr never calls Url::origin() on blob: URLs.
+    "RUSTSEC-2026-0592",
 ]
 
 [licenses]
