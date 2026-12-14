@@ -331,3 +331,249 @@ pub async fn mount_kb(server: &MockServer, scenario: KbScenario) {
             .await;
     }
 }
+
+/// Behavior mode for the stateful P7 `kb push --write` wiremock server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PushMockMode {
+    /// Normal draft PATCH (+1 mod_count, F-22) and attachment upload (+1 mod_count, F-23).
+    Success,
+    /// Server HTML sanitizer strips a paragraph on PATCH -> triggers exit 9 + `pending_push`.
+    SanitizerStripped,
+    /// Concurrent write bumps `sys_mod_count` by +2 on PATCH -> triggers exit 9 `concurrent_write`.
+    ConcurrentWrite,
+}
+
+pub const ATT_UPLOADED_SYS_ID: &str = "3a2b0000000000000000000000000001";
+
+#[derive(Debug, Clone)]
+struct DraftState {
+    text: String,
+    short_description: String,
+    workflow_state: String,
+    sys_mod_count: u64,
+}
+
+/// Mounts a stateful KB mock server for P7 `kb push --write` tests (models ADR-0006 F-12/19/20/22/23).
+pub async fn mount_kb_push_stateful(server: &MockServer, mode: PushMockMode) {
+    use std::sync::{Arc, Mutex};
+
+    let png_hash = sncfr::kb::model::sha256_hex(SAMPLE_PNG);
+    let v2_html = format!(
+        "<h2>VPN Setup</h2><p>Follow these steps.</p><p><img src=\"/sys_attachment.do?sys_id={ATT_NET_V2_SYS_ID}\" alt=\"Network diagram\"></p><p>See <a href=\"kb_view.do?sysparm_article=KB0001100\">KB0001100</a>.</p>"
+    );
+    let draft_html = format!(
+        "<h2>VPN Setup</h2><p>Follow these steps.</p><p><img src=\"/sys_attachment.do?sys_id={ATT_NET_DRAFT_SYS_ID}\" alt=\"Network diagram\"></p><p>See <a href=\"kb_view.do?sysparm_article=KB0001100\">KB0001100</a>.</p>"
+    );
+
+    let state = Arc::new(Mutex::new(DraftState {
+        text: draft_html,
+        short_description: "Configure the VPN client".to_string(),
+        workflow_state: "draft".to_string(),
+        sys_mod_count: 1,
+    }));
+
+    // GET /api/now/table/kb_knowledge
+    let st_list = state.clone();
+    let v2_html_list = v2_html.clone();
+    Mock::given(method("GET"))
+        .and(path("/api/now/table/kb_knowledge"))
+        .respond_with(move |_req: &Request| {
+            let d = st_list.lock().unwrap().clone();
+            let mut draft = kb_row(
+                KB0001234_DRAFT_SYS_ID,
+                "KB0001234",
+                "2.01",
+                &d.workflow_state,
+                false,
+                d.sys_mod_count,
+                &d.text,
+                KB_BASE_SYS_ID,
+                "IT Self-Service",
+            );
+            draft["short_description"] = dv(&d.short_description, &d.short_description);
+            let rows = vec![
+                draft,
+                kb_row(
+                    KB0001234_V2_SYS_ID,
+                    "KB0001234",
+                    "2.0",
+                    "published",
+                    true,
+                    14,
+                    &v2_html_list,
+                    KB_BASE_SYS_ID,
+                    "IT Self-Service",
+                ),
+            ];
+            ResponseTemplate::new(200).set_body_json(json!({ "result": rows }))
+        })
+        .mount(server)
+        .await;
+
+    // GET /api/now/table/kb_knowledge/<V2>
+    let v2_html_get = v2_html.clone();
+    Mock::given(method("GET"))
+        .and(path(format!(
+            "/api/now/table/kb_knowledge/{KB0001234_V2_SYS_ID}"
+        )))
+        .respond_with(move |_req: &Request| {
+            ResponseTemplate::new(200).set_body_json(json!({
+                "result": kb_row(
+                    KB0001234_V2_SYS_ID,
+                    "KB0001234",
+                    "2.0",
+                    "published",
+                    true,
+                    14,
+                    &v2_html_get,
+                    KB_BASE_SYS_ID,
+                    "IT Self-Service",
+                )
+            }))
+        })
+        .mount(server)
+        .await;
+
+    // GET /api/now/table/kb_knowledge/<DRAFT>
+    let st_get = state.clone();
+    Mock::given(method("GET"))
+        .and(path(format!(
+            "/api/now/table/kb_knowledge/{KB0001234_DRAFT_SYS_ID}"
+        )))
+        .respond_with(move |_req: &Request| {
+            let d = st_get.lock().unwrap().clone();
+            let mut draft = kb_row(
+                KB0001234_DRAFT_SYS_ID,
+                "KB0001234",
+                "2.01",
+                &d.workflow_state,
+                false,
+                d.sys_mod_count,
+                &d.text,
+                KB_BASE_SYS_ID,
+                "IT Self-Service",
+            );
+            draft["short_description"] = dv(&d.short_description, &d.short_description);
+            ResponseTemplate::new(200).set_body_json(json!({ "result": draft }))
+        })
+        .mount(server)
+        .await;
+
+    // PATCH /api/now/table/kb_knowledge/<DRAFT>
+    let st_patch = state.clone();
+    Mock::given(method("PATCH"))
+        .and(path(format!(
+            "/api/now/table/kb_knowledge/{KB0001234_DRAFT_SYS_ID}"
+        )))
+        .respond_with(move |req: &Request| {
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
+            let mut d = st_patch.lock().unwrap();
+            if let Some(t) = body.get("text").and_then(|v| v.as_str()) {
+                d.text = match mode {
+                    PushMockMode::SanitizerStripped => "<p>Sanitizer altered body.</p>".to_string(),
+                    _ => t.to_string(),
+                };
+            }
+            if let Some(sd) = body.get("short_description").and_then(|v| v.as_str()) {
+                d.short_description = sd.to_string();
+            }
+            d.sys_mod_count += match mode {
+                PushMockMode::ConcurrentWrite => 2,
+                _ => 1,
+            };
+            let mut draft = kb_row(
+                KB0001234_DRAFT_SYS_ID,
+                "KB0001234",
+                "2.01",
+                &d.workflow_state,
+                false,
+                d.sys_mod_count,
+                &d.text,
+                KB_BASE_SYS_ID,
+                "IT Self-Service",
+            );
+            draft["short_description"] = dv(&d.short_description, &d.short_description);
+            ResponseTemplate::new(200).set_body_json(json!({ "result": draft }))
+        })
+        .mount(server)
+        .await;
+
+    // POST /api/now/attachment/file (ADR-0006 F-20 & F-23: increments draft sys_mod_count by +1!)
+    let st_upload = state.clone();
+    Mock::given(method("POST"))
+        .and(path("/api/now/attachment/file"))
+        .respond_with(move |req: &Request| {
+            let mut d = st_upload.lock().unwrap();
+            d.sys_mod_count += 1;
+            let fname = req
+                .url
+                .query_pairs()
+                .find(|(k, _)| k == "file_name")
+                .map(|(_, v)| v.into_owned())
+                .unwrap_or_else(|| "upload.png".to_string());
+            let hash = sncfr::kb::model::sha256_hex(&req.body);
+            ResponseTemplate::new(201).set_body_json(json!({
+                "result": {
+                    "sys_id": ATT_UPLOADED_SYS_ID,
+                    "file_name": fname,
+                    "content_type": "image/png",
+                    "size_bytes": req.body.len().to_string(),
+                    "hash": hash,
+                }
+            }))
+        })
+        .mount(server)
+        .await;
+
+    // GET /api/now/table/sys_attachment (returns V2 or Draft copied attachment with matching SHA-256 hash)
+    let png_hash_att = png_hash.clone();
+    Mock::given(method("GET"))
+        .and(path("/api/now/table/sys_attachment"))
+        .respond_with(move |req: &Request| {
+            let q = req
+                .url
+                .query_pairs()
+                .find(|(k, _)| k == "sysparm_query")
+                .map(|(_, v)| v.into_owned())
+                .unwrap_or_default();
+            let att_id = if q.contains(KB0001234_DRAFT_SYS_ID) {
+                ATT_NET_DRAFT_SYS_ID
+            } else {
+                ATT_NET_V2_SYS_ID
+            };
+            ResponseTemplate::new(200).set_body_json(json!({
+                "result": [
+                    {
+                        "sys_id": dv(att_id, att_id),
+                        "file_name": dv("network-diagram.png", "network-diagram.png"),
+                        "content_type": dv("image/png", "image/png"),
+                        "size_bytes": dv(&SAMPLE_PNG.len().to_string(), &SAMPLE_PNG.len().to_string()),
+                        "hash": dv(&png_hash_att, &png_hash_att)
+                    }
+                ]
+            }))
+        })
+        .mount(server)
+        .await;
+
+    // Attachment download endpoints
+    for att_id in [ATT_NET_V2_SYS_ID, ATT_NET_DRAFT_SYS_ID] {
+        Mock::given(method("GET"))
+            .and(path(format!("/api/now/attachment/{att_id}/file")))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "image/png")
+                    .set_body_bytes(SAMPLE_PNG.to_vec()),
+            )
+            .mount(server)
+            .await;
+    }
+
+    for mtom in ["kb_uc_can_read_mtom", "kb_uc_cannot_read_mtom"] {
+        Mock::given(method("GET"))
+            .and(path(format!("/api/now/table/{mtom}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "result": [] })))
+            .mount(server)
+            .await;
+    }
+}

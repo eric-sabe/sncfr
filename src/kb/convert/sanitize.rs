@@ -232,7 +232,9 @@ pub fn sanitize_html(raw_html: &str, profile: &EditorProfile) -> SanitizedBody {
         }
     }
     builder.tag_attributes(tag_attrs);
-    builder.link_rel(Some("noopener noreferrer"));
+    // ADR-0006 F-19: ServiceNow appends `nofollow` to `a[target]` on save; emitting the
+    // exact same `rel` keeps sent and stored HTML aligned.
+    builder.link_rel(Some("noopener noreferrer nofollow"));
 
     // Allowed URL schemes.
     let mut schemes = HashSet::from(["https", "http", "mailto"]);
@@ -495,7 +497,11 @@ mod tests {
             "<p><a href=\"http://insecure.example/page\" target=\"_blank\">link</a></p>"
         );
         let sanitized = sanitize_html(html, &EditorProfile::default());
-        assert!(sanitized.html().contains("rel=\"noopener noreferrer\""));
+        assert!(
+            sanitized
+                .html()
+                .contains("rel=\"noopener noreferrer nofollow\"")
+        );
         let ext_imgs = sanitized
             .findings()
             .iter()

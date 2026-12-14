@@ -229,6 +229,31 @@ impl VerifiedMutation {
         }
     }
 
+    /// A Knowledge Base draft record PATCH (KB-PUSH-8, NA-KB-21).
+    ///
+    /// Enforces NA-KB-21 at compile time: every HTML body field MUST be passed as a
+    /// [`crate::kb::convert::SanitizedBody`], whose fields are private to the sanitizer module.
+    pub fn kb_draft_patch(
+        target: Target,
+        bodies: &BTreeMap<String, crate::kb::convert::SanitizedBody>,
+        fields: &[ResolvedField],
+    ) -> Self {
+        let mut body = Map::new();
+        for (field, sanitized) in bodies {
+            body.insert(field.clone(), Value::String(sanitized.html().to_string()));
+        }
+        let mut unverifiable = Vec::new();
+        for (field, input, resolved) in fields {
+            body.insert(field.clone(), Value::String(resolved.value().to_string()));
+            unverifiable.extend(UnverifiableField::from_resolved(field, input, resolved));
+        }
+        Self {
+            target,
+            body: Body::Record(body),
+            unverifiable,
+        }
+    }
+
     /// A catalog order: `base` carries the request envelope (quantity, requested_for); resolved
     /// variables go under `variables`.
     pub fn catalog_order(target: Target, mut base: Value, variables: &[ResolvedField]) -> Self {
