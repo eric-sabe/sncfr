@@ -323,7 +323,35 @@ async fn main() -> ExitCode {
                     }
                 };
             }
-            KbCommands::Pull(_) => {}
+            KbCommands::Diff(args) if args.offline => {
+                let root = sncfr::kb::validate::resolve_kb_root(
+                    kb_args.root.as_deref(),
+                    resolved_profile.as_ref().and_then(|p| p.kb_root.as_deref()),
+                );
+                return match sncfr::kb::diff::execute_kb_diff(
+                    None,
+                    &args.targets,
+                    args.all,
+                    &root,
+                    &sncfr::pack::active().kb,
+                    resolved_output,
+                )
+                .await
+                {
+                    Ok(rendered) => {
+                        println!("{rendered}");
+                        ExitCode::SUCCESS
+                    }
+                    Err(err) => {
+                        eprintln!("{}", format_error(&err, output_format, is_stderr_tty));
+                        err.exit_code()
+                    }
+                };
+            }
+            KbCommands::Pull(_)
+            | KbCommands::Status(_)
+            | KbCommands::Diff(_)
+            | KbCommands::Refresh(_) => {}
         },
         Commands::Recipe(sncfr::cli::RecipeCommands::List) => {
             let recipes = sncfr::recipe::list(sncfr::pack::active());
@@ -628,6 +656,51 @@ async fn execute_authenticated_command(
                     &client,
                     &args.targets,
                     &opts,
+                    &sncfr::pack::active().kb,
+                    resolved_output,
+                )
+                .await
+            }
+            KbCommands::Status(args) => {
+                let root = sncfr::kb::validate::resolve_kb_root(
+                    kb_args.root.as_deref(),
+                    profile.kb_root.as_deref(),
+                );
+                sncfr::kb::status::execute_kb_status(
+                    &client,
+                    &args.targets,
+                    args.all,
+                    &root,
+                    &sncfr::pack::active().kb,
+                    resolved_output,
+                )
+                .await
+            }
+            KbCommands::Diff(args) => {
+                let root = sncfr::kb::validate::resolve_kb_root(
+                    kb_args.root.as_deref(),
+                    profile.kb_root.as_deref(),
+                );
+                sncfr::kb::diff::execute_kb_diff(
+                    Some(&client),
+                    &args.targets,
+                    args.all,
+                    &root,
+                    &sncfr::pack::active().kb,
+                    resolved_output,
+                )
+                .await
+            }
+            KbCommands::Refresh(args) => {
+                let root = sncfr::kb::validate::resolve_kb_root(
+                    kb_args.root.as_deref(),
+                    profile.kb_root.as_deref(),
+                );
+                sncfr::kb::refresh::execute_kb_refresh(
+                    &client,
+                    &args.target,
+                    args.mark_merged,
+                    &root,
                     &sncfr::pack::active().kb,
                     resolved_output,
                 )

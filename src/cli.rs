@@ -193,6 +193,51 @@ pub enum KbCommands {
 
     /// Validate round-trip and local fidelity of exported KB article directories offline (KB-VAL-1..7)
     Validate(KbValidateArgs),
+
+    /// Show local/remote sync status, versions, push target, and freshness (KB-STAT-1..3)
+    Status(KbStatusArgs),
+
+    /// Show five-category local and remote changes for KB article directories (KB-DIFF-1..4)
+    Diff(KbDiffArgs),
+
+    /// Fetch remote KB changes into `.snkb-remote/` or mark manual merge complete (KB-CONF-4, 5)
+    Refresh(KbRefreshArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct KbRefreshArgs {
+    /// KB article number or directory path
+    pub target: String,
+
+    /// Declare manual merge complete and advance baseline from a fresh ServiceNow read
+    #[arg(long)]
+    pub mark_merged: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct KbDiffArgs {
+    /// One or more KB article numbers or directory paths
+    #[arg(required_unless_present = "all", num_args = 0..)]
+    pub targets: Vec<String>,
+
+    /// Diff all article directories under `--root`
+    #[arg(long)]
+    pub all: bool,
+
+    /// Compare local files against the recorded baseline offline (zero network requests)
+    #[arg(long)]
+    pub offline: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct KbStatusArgs {
+    /// One or more KB article numbers or directory paths
+    #[arg(required_unless_present = "all", num_args = 0..)]
+    pub targets: Vec<String>,
+
+    /// Check all article directories under `--root`
+    #[arg(long)]
+    pub all: bool,
 }
 
 #[derive(Debug, Clone, Args)]

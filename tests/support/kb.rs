@@ -210,6 +210,26 @@ pub async fn mount_kb(server: &MockServer, scenario: KbScenario) {
         .await;
 
     Mock::given(method("GET"))
+        .and(path(format!("/api/now/table/kb_knowledge/{KB0001234_DRAFT_SYS_ID}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "result": kb_row(
+                KB0001234_DRAFT_SYS_ID,
+                "KB0001234",
+                "2.01",
+                "draft",
+                false,
+                1,
+                &format!(
+                    "<h2>VPN Setup</h2><p>Follow these steps.</p><p><img src=\"/sys_attachment.do?sys_id={ATT_NET_DRAFT_SYS_ID}\" alt=\"Network diagram\"></p><p>See <a href=\"kb_view.do?sysparm_article=KB0001100\">KB0001100</a>.</p>"
+                ),
+                KB_BASE_SYS_ID,
+                "IT Self-Service",
+            )
+        })))
+        .mount(server)
+        .await;
+
+    Mock::given(method("GET"))
         .and(path("/api/now/table/sys_attachment"))
         .respond_with(ResponseTemplate::new(200).set_body_json(match scenario {
             KbScenario::AttachmentEdgeCases => json!({
