@@ -23,7 +23,7 @@ jobs:
           persist-credentials: false
       - name: Check required living documentation files exist
         run: |
-          for f in AGENTS.md README.md docs/SPEC.md docs/PLAN.md docs/specs/brownfield-instance-support.md docs/specs/kb-markdown-sync.md docs/adr/0004-instance-packs.md docs/adr/0005-kb-markdown-sync.md; do
+          for f in AGENTS.md README.md docs/SPEC.md docs/PLAN.md docs/specs/brownfield-instance-support.md docs/specs/kb-markdown-sync.md docs/adr/0004-instance-packs.md docs/adr/0005-kb-markdown-sync.md docs/adr/0006-kb-live-api-spike.md; do
             if [ ! -s "$f" ]; then
               echo "Missing or empty required documentation file: $f"
               exit 1
