@@ -34,7 +34,14 @@ tokio = { version = "1.40", features = ["full"] }
 tokio-tungstenite = "0.26"
 toml = "0.8"
 unicode-general-category = "1.0"
+unicode-normalization = "0.1"
 url = { version = "2.5", features = ["serde"] }
+comrak = { version = "0.35", default-features = false }
+ammonia = "4.1"
+scraper = "0.23"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3.12"

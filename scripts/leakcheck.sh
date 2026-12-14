@@ -107,6 +107,13 @@ self_test() {
     [ "$out" = "deny.txt:1 denylist" ] || { echo "self-test: unexpected denylist output: $out"; exit 1; }
     case "$out" in *"$secret"*|*ZEBRA*) echo "self-test: denylist term leaked into output"; exit 1;; esac
     git rm -q --cached deny.txt && rm deny.txt
+    mkdir -p tests/fixtures/kb
+    printf '<p><a href="https://realco%s/kb">x</a> %s</p>\n' "$sn" "$secret" > tests/fixtures/kb/x.html
+    git add tests/fixtures/kb/x.html
+    out="$("$me" 2>/dev/null)" && { echo "self-test: KB fixture leak was not flagged"; exit 1; }
+    case "$out" in *"tests/fixtures/kb/x.html:1 host-not-allowlisted"*) ;; *) echo "self-test: KB fixture host missed: $out"; exit 1;; esac
+    case "$out" in *"tests/fixtures/kb/x.html:1 denylist"*) ;; *) echo "self-test: KB fixture denylist missed: $out"; exit 1;; esac
+    git rm -q --cached tests/fixtures/kb/x.html && rm -rf tests/fixtures/kb
     git commit -q --allow-empty -m "plain message"
     "$me" --log HEAD~1..HEAD >/dev/null 2>&1 || { echo "self-test: a clean commit message was flagged"; exit 1; }
     git commit -q --allow-empty -m "release for realco$sn"

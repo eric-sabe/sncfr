@@ -21,8 +21,9 @@ Three foundational design choices govern the `sncfr kb` namespace:
 We use native Rust libraries rather than shelling out to Pandoc at runtime:
 
 - **GFM parse and render**: `comrak` (CommonMark + GFM compliant, deterministic output, preserves raw HTML for downstream sanitization).
-- **HTML parsing**: `html5ever`-based parsing (`html5ever` + `markup5ever_rcdom` or `scraper`; exact crate choice and `serde_yaml` maintenance evaluation are recorded in this ADR by item 1.1).
+- **HTML parsing**: `scraper` (`0.23`, wrapping `html5ever` + `ego-tree`). Chosen over `markup5ever_rcdom` because `markup5ever_rcdom` only publishes `-unofficial` prereleases on crates.io, whereas `scraper` provides a stable, safe DOM tree over `html5ever` with `Html::parse_fragment`.
 - **Editor-profile sanitization**: `ammonia` (allowlist sanitizer built on `html5ever`), producing a crate-private `SanitizedBody` type.
+- **YAML parsing (`serde_yaml` 0.9)**: kept for 0.3.0 to avoid churn across existing output serialization; all KB YAML inputs pass a strict pre-parse guard rejecting inputs over 1 MiB, YAML anchors/aliases, and custom tags (`KB-CONV-11`). Replacing archived `serde_yaml` is tracked as a post-0.3.0 maintenance task.
 
 **Why not Pandoc at runtime?**
 - `sncfr` ships as a single static binary for locked-down corporate workstations where installing external binaries (and GPL-licensed Pandoc) is often blocked.
