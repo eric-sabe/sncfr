@@ -646,20 +646,71 @@ async fn execute_authenticated_command(
                     kb_args.root.as_deref(),
                     profile.kb_root.as_deref(),
                 );
-                let opts = sncfr::kb::pull::PullOptions {
-                    root,
-                    version: args.version.clone(),
-                    no_attachments: args.no_attachments,
-                    force: args.force,
-                };
-                sncfr::kb::pull::execute_kb_pull(
-                    &client,
-                    &args.targets,
-                    &opts,
-                    &sncfr::pack::active().kb,
-                    resolved_output,
-                )
-                .await
+                if args.all {
+                    let kb_arg =
+                        args.knowledge_base
+                            .clone()
+                            .ok_or_else(|| SncfrError::InvalidArgs {
+                                message:
+                                    "`kb pull --all` requires `--knowledge-base <sys_id|title>`."
+                                        .to_string(),
+                                remediation: Some(
+                                    "Pass `--knowledge-base <sys_id|title> --all`.".to_string(),
+                                ),
+                            })?;
+                    let bulk_opts = sncfr::kb::bulk::BulkOptions {
+                        root,
+                        selection: sncfr::kb::bulk::BulkSelection {
+                            knowledge_base: kb_arg,
+                            category: args.category.clone(),
+                            state: args.state.clone(),
+                            since: args.since.clone(),
+                            limit: args.limit,
+                            include_restricted: args.include_restricted,
+                            no_attachments: args.no_attachments,
+                        },
+                        resume: args.resume,
+                        page_size: 100,
+                    };
+                    let (rendered, fail_code) = sncfr::kb::bulk::execute_kb_bulk_pull(
+                        &client,
+                        &bulk_opts,
+                        &sncfr::pack::active().kb,
+                        resolved_output,
+                    )
+                    .await?;
+                    if let Some(code) = fail_code {
+                        println!("{rendered}");
+                        return Err(SncfrError::KbError {
+                            code: match code {
+                                4 => sncfr::error::ErrorCode::AclForbidden,
+                                10 => sncfr::error::ErrorCode::SyncConflict,
+                                11 => sncfr::error::ErrorCode::FidelityLoss,
+                                5 => sncfr::error::ErrorCode::NotFound,
+                                7 => sncfr::error::ErrorCode::NetworkOrInstanceError,
+                                _ => sncfr::error::ErrorCode::InvalidArgs,
+                            },
+                            message: format!("Bulk export completed with failures (exit {code})."),
+                            remediation: None,
+                        });
+                    }
+                    Ok(rendered)
+                } else {
+                    let opts = sncfr::kb::pull::PullOptions {
+                        root,
+                        version: args.version.clone(),
+                        no_attachments: args.no_attachments,
+                        force: args.force,
+                    };
+                    sncfr::kb::pull::execute_kb_pull(
+                        &client,
+                        &args.targets,
+                        &opts,
+                        &sncfr::pack::active().kb,
+                        resolved_output,
+                    )
+                    .await
+                }
             }
             KbCommands::Status(args) => {
                 let root = sncfr::kb::validate::resolve_kb_root(
