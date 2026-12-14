@@ -1,7 +1,7 @@
 # `sncfr` Implementation Plan & Roadmap
 
-- **Status**: Milestones 0–5 delivered (0.1.x); Milestones 6–10 planned for 0.2.0
-- **Last Updated**: 2026-10-28
+- **Status**: Milestones 0–5 delivered (0.1.x); Milestones 6–10 delivered (0.2.0, tag `v0.2.0`); 0.3.0 (KB Markdown sync) in design
+- **Last Updated**: 2026-12-14
 - **Governing Spec**: [`docs/SPEC.md`](SPEC.md)
 - **GitHub Repository**: [`eric-sabe/sncfr`](https://github.com/eric-sabe/sncfr)
 - **GitHub Project Board**: [`sncfr Roadmap` (Project #40)](https://github.com/users/eric-sabe/projects/40)
@@ -85,11 +85,11 @@
 
 ---
 
-## Release 0.2.0: Brownfield Instance Support (Milestones 6–10, in review)
+## Release 0.2.0: Brownfield Instance Support (Milestones 6–10, shipped 2026-10-28)
 
 - **Design spec (Tier L)**: [`docs/specs/brownfield-instance-support.md`](specs/brownfield-instance-support.md). It holds the normative requirement IDs, the contracts, the `NA-*` security invariants, the `CT-*` test table, and the full phase/issue breakdown.
 - **Delivery**: one phase = one PR, stacked in phase order (each PR's base is the previous phase), and one issue = one commit. `main` carried `0.2.0-dev` until P10 set `0.2.0`. Tag `v0.2.0` and the GitHub release follow the merge of the stack.
-- **Progress**: H ✅ (0.1.6, tags `v0.1.5`/`v0.1.6`) · P0 in review (#70) · P1 in review (#71) · P2 in review (#72) · P2.5 in review (#73) · P3 in review (#74) · P4 in review (#75) · P5 in review (#76) · P6 in review (#77) · P7 in review (#78) · P8 in review (#79) · P9 in review (#80) · P9.5 in review (#81) · P10 in review (tag `v0.2.0` and release after merge)
+- **Progress**: all phases merged (#70–#82). Tag `v0.2.0` at `6543c82`; [GitHub release](https://github.com/eric-sabe/sncfr/releases/tag/v0.2.0) published 2026-10-28.
 
 | Milestone | Phases | Requirements |
 |---|---|---|
@@ -105,3 +105,22 @@ Order: H → P0 → P1 → P2 → P2.5 → P5 → P9/P9.5 → P10. P3 → P4 →
 **Hotfix 0.1.6 ([#20](https://github.com/eric-sabe/sncfr/issues/20)):** `approvals approve|reject <ticket>` acted on the first pending approval on the ticket, whoever the approver was, and otherwise on an approval in any state. As of 0.1.6, APR-4 restricts the target to the caller's own pending approval, direct or via group. Release tags (`v0.1.5` at `51d640e`, `v0.1.6`) are pushed after the hotfix merges.
 
 **Tracking:** 48 issues, [#20](https://github.com/eric-sabe/sncfr/issues/20)–[#67](https://github.com/eric-sabe/sncfr/issues/67), on [Project #40](https://github.com/users/eric-sabe/projects/40). Milestones: [Hotfix 0.1.6](https://github.com/eric-sabe/sncfr/milestone/6) ([#20](https://github.com/eric-sabe/sncfr/issues/20)) · [M6](https://github.com/eric-sabe/sncfr/milestone/7) · [M7](https://github.com/eric-sabe/sncfr/milestone/8) · [M8](https://github.com/eric-sabe/sncfr/milestone/9) · [M9](https://github.com/eric-sabe/sncfr/milestone/10) · [M10](https://github.com/eric-sabe/sncfr/milestone/11). The spec's item table links each item to its issue.
+
+## Release 0.3.0: Knowledge Base Markdown Sync (design draft)
+
+- Design spec (Tier L, draft): [`docs/specs/kb-markdown-sync.md`](specs/kb-markdown-sync.md). It adds the `sncfr kb` namespace: export knowledge articles to Markdown directories, convert HTML and Markdown offline, validate round-trip fidelity, diff and detect conflicts, bulk export, and push a revision to a draft article version through the write gate.
+- Status: awaiting operator review of the spec, its open questions (OQ-KB-1 to OQ-KB-10), and its 27-item table. No issues or milestones are created yet.
+- Gate: live `kb push --write` (phase P7) waits for item S.1, a spike that verifies the knowledge revision workflow on a developer instance and records it in ADR-0006.
+
+| Phase | Scope |
+|---|---|
+| P0 | SPEC/PLAN stubs, ADR-0005 (sync model, conversion engine), ADR-0002 amendment |
+| S | Live API spike on a developer instance, ADR-0006 (gates P7) |
+| P1 | HTML to Markdown, Markdown to HTML, editor-profile sanitizer, `kb convert` |
+| P2 | Canonical comparison, `kb validate` |
+| P3 | Pack `[kb]` section, version resolution, `kb pull`, attachments, template and wiki export, push-target resolution |
+| P4 | `kb status`, `kb diff`, conflict detection, `kb refresh` |
+| P5 | Bulk export with resume |
+| P6 | `kb push` dry-run, `doctor` KB lines |
+| P7 | Apply spike findings, `kb push --write` to drafts, attachment upload |
+| P8 | Skill section, `docs/kb/`, release 0.3.0 |
