@@ -615,3 +615,42 @@ async fn ct_kb_48_49b_50_bulk_export_and_incremental_skip() {
     // NA-KB-1 / CT-KB-50: every request is GET.
     assert!(all_reqs.iter().all(|r| r.method == "GET"));
 }
+
+/// CT-KB-59, CT-KB-68, CT-KB-51: `imported` mode push exits 2 with zero requests;
+/// pre-P7 `--write --plan` exits 2 `KB_PUSH_WRITE_UNAVAILABLE` with zero requests;
+/// `--write --read-only` exits 6 with zero requests.
+#[tokio::test]
+async fn ct_kb_59_68_51_push_gates_zero_requests() {
+    let server = wiremock::MockServer::start().await;
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("knowledge");
+    write_test_article_dir(&root, "KB0001234", "<p>Hello</p>", "Hello\n");
+
+    let run = |extra: &[&str]| {
+        let mut cmd = sncfr_bin();
+        cmd.env("SNCFR_INSTANCE", server.uri())
+            .env("SNCFR_API_KEY", "test-api-key")
+            .env("SNCFR_CONFIG", tmp.path().join("config.toml"))
+            .env("SNCFR_CACHE_DIR", tmp.path().join("cache"))
+            .args(["kb", "--root", root.to_str().unwrap(), "push", "KB0001234"])
+            .args(extra);
+        cmd.output().unwrap()
+    };
+
+    // CT-KB-59: imported mode exits 2 KB_MODE_IMPORTED
+    let imp = run(&[]);
+    assert_eq!(imp.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&imp.stderr).contains("KB_MODE_IMPORTED"));
+
+    // CT-KB-68: pre-P7 `--write --plan <id>` exits 2 KB_PUSH_WRITE_UNAVAILABLE
+    let unavail = run(&["--write", "--plan", "abc123"]);
+    assert_eq!(unavail.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&unavail.stderr).contains("KB_PUSH_WRITE_UNAVAILABLE"));
+
+    // CT-KB-51: `--write --read-only` exits 6
+    let ro = run(&["--write", "--read-only"]);
+    assert_eq!(ro.status.code(), Some(6));
+
+    // Zero network requests sent for any of the above.
+    assert!(server.received_requests().await.unwrap().is_empty());
+}

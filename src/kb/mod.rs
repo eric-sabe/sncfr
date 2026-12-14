@@ -9,6 +9,7 @@ pub mod diff;
 pub mod fsio;
 pub mod model;
 pub mod pull;
+pub mod push;
 pub mod refresh;
 pub mod remote;
 pub mod status;
