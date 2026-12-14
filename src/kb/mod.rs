@@ -6,6 +6,7 @@ pub mod canonical;
 pub mod convert;
 pub mod fsio;
 pub mod model;
+pub mod validate;
 
 use crate::cli::{KbConvertArgs, KbConvertTarget};
 use crate::error::{ErrorCode, SncfrError};

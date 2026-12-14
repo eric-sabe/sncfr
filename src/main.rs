@@ -306,6 +306,20 @@ async fn main() -> ExitCode {
                     }
                 };
             }
+            KbCommands::Validate(args) => {
+                let root = sncfr::kb::validate::resolve_kb_root(kb_args.root.as_deref(), None);
+                return match sncfr::kb::validate::execute_kb_validate(
+                    &args.targets,
+                    &root,
+                    resolved_output,
+                ) {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(err) => {
+                        eprintln!("{}", format_error(&err, output_format, is_stderr_tty));
+                        err.exit_code()
+                    }
+                };
+            }
         },
         Commands::Recipe(sncfr::cli::RecipeCommands::List) => {
             let recipes = sncfr::recipe::list(sncfr::pack::active());

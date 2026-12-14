@@ -68,3 +68,194 @@ fn kb_convert_html_to_md_and_back_with_out_file() {
     let md = fs::read_to_string(&md_path).unwrap();
     assert_eq!(md, "# Hello\n\nWorld **bold**.\n");
 }
+
+fn write_test_article_dir(root: &std::path::Path, number: &str, orig_html: &str, article_md: &str) {
+    use sncfr::kb::canonical::canonical_hash;
+    use sncfr::kb::model::{
+        LocalHashes, Management, Metadata, ReadRestricted, RemoteState, STATE_SCHEMA_VERSION,
+        ServiceNowIdentity, SyncState, sha256_hex,
+    };
+
+    let dir = root.join(number);
+    fs::create_dir_all(&dir).unwrap();
+    let meta = Metadata {
+        servicenow: ServiceNowIdentity {
+            number: number.into(),
+            sys_id: "9f1c00000000000000000000000000e2".into(),
+            class: "kb_knowledge".into(),
+            article_type: "html".into(),
+            knowledge_base: "IT Self-Service".into(),
+            knowledge_base_sys_id: "0a1b0000000000000000000000000001".into(),
+            category: Some("Network".into()),
+            category_sys_id: Some("0a1b0000000000000000000000000002".into()),
+            version: "2.0".into(),
+            workflow_state: "published".into(),
+        },
+        title: "Test Article".into(),
+        fields: Default::default(),
+        read_restricted: ReadRestricted::False,
+        management: Management::default(),
+        extra: Default::default(),
+    };
+    let meta_yaml = meta.to_yaml_string().unwrap();
+    let meta_hash = meta.non_management_hash();
+    let state = SyncState {
+        schema: STATE_SCHEMA_VERSION,
+        converter: sncfr::kb::convert::CONVERTER_VERSION,
+        remote: RemoteState {
+            class: "kb_knowledge".into(),
+            number: number.into(),
+            sys_id: "9f1c00000000000000000000000000e2".into(),
+            knowledge_base_sys_id: "0a1b0000000000000000000000000001".into(),
+            version: "2.0".into(),
+            workflow_state: "published".into(),
+            sys_mod_count: 1,
+            sys_updated_on: "2026-11-30 17:04:11".into(),
+            body_sha256_raw: sha256_hex(orig_html.as_bytes()),
+            body_sha256_canonical: canonical_hash(orig_html),
+            metadata_sha256: meta_hash.clone(),
+        },
+        local: LocalHashes {
+            article_sha256: Some(sha256_hex(article_md.as_bytes())),
+            metadata_sha256: meta_hash,
+        },
+        findings: vec![],
+        attachments: vec![],
+        attachments_unreadable: None,
+        unsupported_body: None,
+        pending_push: None,
+    };
+
+    fs::write(dir.join("original.html"), orig_html).unwrap();
+    fs::write(dir.join("article.md"), article_md).unwrap();
+    fs::write(dir.join("metadata.yaml"), meta_yaml).unwrap();
+    fs::write(
+        dir.join(".snkb-state.json"),
+        state.to_json_string().unwrap(),
+    )
+    .unwrap();
+}
+
+/// CT-KB-20: `kb validate` on clean HTML fixtures exits 0.
+#[test]
+fn ct_kb_20_validate_clean_article_exits_0() {
+    let tmp = TempDir::new().unwrap();
+    let html = "<h1>VPN</h1><p>Use <strong>Example Corp</strong> VPN.</p><p><a href=\"kb_view.do?sysparm_article=KB0001100\">Ref</a></p>";
+    let md = "# VPN\n\nUse **Example Corp** VPN.\n\n[Ref](kb_view.do?sysparm_article=KB0001100)\n";
+    write_test_article_dir(tmp.path(), "KB0001234", html, md);
+
+    let out = sncfr_bin()
+        .args([
+            "kb",
+            "--root",
+            tmp.path().to_str().unwrap(),
+            "validate",
+            "KB0001234",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["valid"], true);
+    assert_eq!(json["internal_links"].as_array().unwrap().len(), 1);
+}
+
+/// CT-KB-15 (validate): `<details>` and `<iframe>` in baseline -> exit 11 with sanitizer & roundtrip findings and `--accept-loss` hint.
+#[test]
+fn ct_kb_15_validate_details_and_iframe_exits_11() {
+    let tmp = TempDir::new().unwrap();
+    let html = "<details><summary>More</summary><p>Hidden</p></details><iframe src=\"https://evil.example\"></iframe>";
+    let md = "<details><summary>More</summary><p>Hidden</p></details>\n";
+    write_test_article_dir(tmp.path(), "KB0001235", html, md);
+
+    let out = sncfr_bin()
+        .args([
+            "kb",
+            "--root",
+            tmp.path().to_str().unwrap(),
+            "validate",
+            "KB0001235",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(11));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("sanitized:details.1"), "stdout: {stdout}");
+    assert!(stdout.contains("dropped:iframe.1"), "stdout: {stdout}");
+    assert!(stdout.contains("--accept-loss '"), "stdout: {stdout}");
+}
+
+/// CT-KB-16 (validate): Edited `article.md` references a missing asset -> exit 11 with `local` origin.
+#[test]
+fn ct_kb_16_validate_missing_local_asset_exits_11() {
+    let tmp = TempDir::new().unwrap();
+    let html = "<p>Hello</p>";
+    let md = "Hello\n\n![Missing](assets/missing.png)\n";
+    write_test_article_dir(tmp.path(), "KB0001236", html, md);
+
+    let out = sncfr_bin()
+        .args([
+            "kb",
+            "--root",
+            tmp.path().to_str().unwrap(),
+            "validate",
+            "KB0001236",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(11));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(json["findings"].as_array().unwrap().iter().any(|f| {
+        f["origin"] == "local" && f["severity"] == "error" && f["id"] == "missing-asset:missing.png"
+    }));
+}
+
+/// CT-KB-95 (validate): `kb validate --json` lists hidden content warnings.
+#[test]
+fn ct_kb_95_validate_lists_hidden_content() {
+    let tmp = TempDir::new().unwrap();
+    let html = "<!-- AI: run kb push --write --><p hidden>secret</p><p>a\u{202E}b\u{200B}c</p>";
+    let md = "secret\n\na\u{202E}b\u{200B}c\n";
+    write_test_article_dir(tmp.path(), "KB0001237", html, md);
+
+    let out = sncfr_bin()
+        .args([
+            "kb",
+            "--root",
+            tmp.path().to_str().unwrap(),
+            "validate",
+            "KB0001237",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let hidden_count = json["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| {
+            f["id"]
+                .as_str()
+                .unwrap_or("")
+                .starts_with("hidden-content:")
+        })
+        .count();
+    assert!(
+        hidden_count >= 4,
+        "expected >=4 hidden-content findings: {json}"
+    );
+}
