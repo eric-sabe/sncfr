@@ -122,3 +122,19 @@ custom.vip = { table = "incident", query = "caller_id.vip=true", reason = "VIP c
 # Delete keys inherited from ootb after merging this layer.
 [remove]
 prefixes = ["CS"]
+
+[kb]
+editable_states = ["draft"]
+required_fields = []
+max_attachment_bytes = 26214400
+max_body_bytes = 5242880
+upload_types = ["image/png", "image/jpeg", "image/gif", "image/webp"]
+max_uploads_per_push = 20
+allow_data_images = false
+
+[kb.metadata_fields]
+valid_to = "valid_to"
+
+[kb.editor_profile]
+remove_elements = []
+remove_attributes = []

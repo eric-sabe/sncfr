@@ -67,6 +67,8 @@ pub struct PackFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub triage: Option<TriageSection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kb: Option<KbSection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remove: Option<RemoveSection>,
 }
 
@@ -300,6 +302,81 @@ pub struct CustomBucket {
     pub table: String,
     pub query: String,
     pub reason: String,
+}
+
+/// Knowledge Base Markdown sync settings (`[kb]`, KB-PACK-1..4).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KbSection {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editable_states: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_fields: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_attachment_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_body_bytes: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upload_types: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_uploads_per_push: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_data_images: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field_names: Option<KbFieldNamesSection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_field: Option<KbBodyFieldSection>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub metadata_fields: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub templates: BTreeMap<String, KbTemplateFile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editor_profile: Option<KbEditorProfileSection>,
+}
+
+/// Column names on `kb_knowledge` (safety key, KB-PACK-3).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KbFieldNamesSection {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub article_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub knowledge_base: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+}
+
+/// Body column names per article type (safety key, KB-PACK-3).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KbBodyFieldSection {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub html: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wiki: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub markdown: Option<String>,
+}
+
+/// Template class field mapping (`[kb.templates."kb_template_*"]`, KB-EXP-6).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KbTemplateFile {
+    pub fields: Vec<String>,
+}
+
+/// Narrow-only removals from the default editor profile allowlist (KB-PACK-3).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KbEditorProfileSection {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remove_elements: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remove_attributes: Vec<String>,
 }
 
 /// Map keys deleted from the merged result after layering (PACK-3).

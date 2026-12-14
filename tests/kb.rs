@@ -259,3 +259,180 @@ fn ct_kb_95_validate_lists_hidden_content() {
         "expected >=4 hidden-content findings: {json}"
     );
 }
+
+/// CT-KB-62: Invalid KB numbers (`../KB0001234`, `KB0001234/..`, `COM1`) exit 2 before any request.
+#[tokio::test]
+async fn ct_kb_62_pull_rejects_unsafe_kb_numbers_before_network() {
+    let server = wiremock::MockServer::start().await;
+    let tmp = TempDir::new().unwrap();
+    for bad in ["../KB0001234", "KB0001234/..", "COM1"] {
+        let out = sncfr_bin()
+            .env("SNCFR_INSTANCE", server.uri())
+            .env("SNCFR_API_KEY", "test-api-key")
+            .env("SNCFR_CONFIG", tmp.path().join("config.toml"))
+            .env("SNCFR_CACHE_DIR", tmp.path().join("cache"))
+            .args(["kb", "--root", tmp.path().to_str().unwrap(), "pull", bad])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "expected exit 2 for `{bad}`");
+    }
+    let received = server.received_requests().await.unwrap();
+    assert!(
+        received.is_empty(),
+        "zero requests should be sent for invalid KB numbers"
+    );
+}
+
+/// CT-KB-30, CT-KB-32, CT-KB-63, CT-KB-63b: Pull twice is byte-identical & preserves mtimes;
+/// pull by sys_id matches pull by number; no credential or body text leaks into `.snkb-state.json`.
+#[tokio::test]
+async fn ct_kb_30_32_63_pull_idempotent_and_safe() {
+    let server = wiremock::MockServer::start().await;
+    support::kb::mount_kb(&server, support::kb::KbScenario::Standard).await;
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("knowledge");
+
+    let run_pull = |target: &str, r: &std::path::Path| {
+        sncfr_bin()
+            .env("SNCFR_INSTANCE", server.uri())
+            .env("SNCFR_API_KEY", "super-secret-token-xyz")
+            .env("SNCFR_CONFIG", tmp.path().join("config.toml"))
+            .env("SNCFR_CACHE_DIR", tmp.path().join("cache"))
+            .args(["kb", "--root", r.to_str().unwrap(), "pull", target])
+            .output()
+            .unwrap()
+    };
+
+    let out1 = run_pull("KB0001234", &root);
+    assert_eq!(
+        out1.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out1.stderr)
+    );
+    let dir = root.join("KB0001234");
+    let state1 = fs::read(dir.join(".snkb-state.json")).unwrap();
+    let meta1 = fs::read(dir.join("metadata.yaml")).unwrap();
+    let md1 = fs::read(dir.join("article.md")).unwrap();
+    let mtime_state1 = fs::metadata(dir.join(".snkb-state.json"))
+        .unwrap()
+        .modified()
+        .unwrap();
+    let mtime_meta1 = fs::metadata(dir.join("metadata.yaml"))
+        .unwrap()
+        .modified()
+        .unwrap();
+
+    // CT-KB-63 / CT-KB-63b: no credential or body text in state.
+    let state_str = String::from_utf8_lossy(&state1);
+    assert!(!state_str.contains("super-secret-token-xyz"));
+    assert!(!state_str.contains("Follow these steps"));
+
+    // Pull a second time: byte-identical and mtimes unchanged (CT-KB-30).
+    let out2 = run_pull("KB0001234", &root);
+    assert_eq!(out2.status.code(), Some(0));
+    assert_eq!(fs::read(dir.join(".snkb-state.json")).unwrap(), state1);
+    assert_eq!(fs::read(dir.join("metadata.yaml")).unwrap(), meta1);
+    assert_eq!(fs::read(dir.join("article.md")).unwrap(), md1);
+    assert_eq!(
+        fs::metadata(dir.join(".snkb-state.json"))
+            .unwrap()
+            .modified()
+            .unwrap(),
+        mtime_state1
+    );
+    assert_eq!(
+        fs::metadata(dir.join("metadata.yaml"))
+            .unwrap()
+            .modified()
+            .unwrap(),
+        mtime_meta1
+    );
+
+    // CT-KB-32: Pull by sys_id produces identical directory contents.
+    let root2 = tmp.path().join("knowledge2");
+    let out3 = run_pull(support::kb::KB0001234_V2_SYS_ID, &root2);
+    assert_eq!(
+        out3.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out3.stderr)
+    );
+    assert_eq!(fs::read(root2.join("KB0001234/article.md")).unwrap(), md1);
+    assert_eq!(
+        fs::read(root2.join("KB0001234/metadata.yaml")).unwrap(),
+        meta1
+    );
+}
+
+/// CT-KB-38: `kb_knowledge` 403 exits 4 naming the table, with zero files written.
+#[tokio::test]
+async fn ct_kb_38_pull_403_exits_4() {
+    let server = wiremock::MockServer::start().await;
+    support::kb::mount_kb(&server, support::kb::KbScenario::Forbidden).await;
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("knowledge");
+
+    let out = sncfr_bin()
+        .env("SNCFR_INSTANCE", server.uri())
+        .env("SNCFR_API_KEY", "test-api-key")
+        .env("SNCFR_CONFIG", tmp.path().join("config.toml"))
+        .env("SNCFR_CACHE_DIR", tmp.path().join("cache"))
+        .args(["kb", "--root", root.to_str().unwrap(), "pull", "KB0001234"])
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        out.status.code(),
+        Some(4),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!root.join("KB0001234").exists());
+}
+
+/// CT-KB-05 (integration) & CT-KB-33: Pull downloads attachment, rewrites URL to `assets/`,
+/// and records 403 attachment as `missing: acl` without failing export.
+#[tokio::test]
+async fn ct_kb_05_33_pull_attachments_and_403_resilience() {
+    let server = wiremock::MockServer::start().await;
+    support::kb::mount_kb(&server, support::kb::KbScenario::AttachmentEdgeCases).await;
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("knowledge");
+
+    let out = sncfr_bin()
+        .env("SNCFR_INSTANCE", server.uri())
+        .env("SNCFR_API_KEY", "test-api-key")
+        .env("SNCFR_CONFIG", tmp.path().join("config.toml"))
+        .env("SNCFR_CACHE_DIR", tmp.path().join("cache"))
+        .args(["kb", "--root", root.to_str().unwrap(), "pull", "KB0001234"])
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let md = fs::read_to_string(root.join("KB0001234/article.md")).unwrap();
+    assert!(
+        md.contains("![Network diagram](assets/network-diagram.png)"),
+        "md: {md}"
+    );
+    assert!(root.join("KB0001234/assets/network-diagram.png").exists());
+
+    let state: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(root.join("KB0001234/.snkb-state.json")).unwrap())
+            .unwrap();
+    let atts = state["attachments"].as_array().unwrap();
+    assert_eq!(atts.len(), 2);
+    assert!(
+        atts.iter()
+            .any(|a| a["local"] == "assets/network-diagram.png" && a["missing"].is_null())
+    );
+    assert!(
+        atts.iter()
+            .any(|a| a["local"] == "assets/secret.png" && a["missing"] == "acl")
+    );
+}

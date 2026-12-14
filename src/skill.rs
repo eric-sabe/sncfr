@@ -605,6 +605,7 @@ mod tests {
             timeout_secs: None,
             agent_marker: crate::config::AgentMarkerMode::Auto,
             skill_overlay: None,
+            kb_root: None,
         }
     }
 

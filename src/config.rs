@@ -86,6 +86,9 @@ pub struct ProfileConfig {
     /// Default `skill install --overlay` file (SKILL-1); `~` and relative paths as for `pack`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skill_overlay: Option<String>,
+    /// Default root directory for `sncfr kb` commands (SPEC §7.4); overridden by `SNCFR_KB_ROOT` / `--root`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kb_root: Option<String>,
 }
 
 /// When the pack's `audit.agent_write_marker` is applied (SAFE-8).
@@ -143,6 +146,8 @@ pub struct ResolvedProfile {
     pub agent_marker: AgentMarkerMode,
     /// Resolved profile `skill_overlay`, if any.
     pub skill_overlay: Option<PathBuf>,
+    /// Default KB root directory from profile config, if any.
+    pub kb_root: Option<String>,
 }
 
 impl ResolvedProfile {
@@ -412,6 +417,7 @@ impl AppConfig {
                         .as_deref()
                         .map(resolve_pack_path)
                         .transpose()?,
+                    kb_root: profile_cfg.kb_root.clone(),
                 });
             } else if cli.profile.is_some() && cli.instance.is_none() {
                 let available: Vec<&str> = self.profiles.keys().map(String::as_str).collect();
@@ -448,6 +454,7 @@ impl AppConfig {
                 timeout_secs: None,
                 agent_marker: AgentMarkerMode::Auto,
                 skill_overlay: None,
+                kb_root: None,
             });
         }
 

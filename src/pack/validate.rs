@@ -1,9 +1,59 @@
 //! Semantic validation of a user Instance Pack (PACK-5), beyond what strict parsing catches.
 
 use super::PackProblem;
-use super::merged::MergedPack;
+use super::merged::{MergedKb, MergedPack};
 use super::schema::{PackFile, PackStatus, RecipeStep};
 use std::collections::{BTreeMap, BTreeSet};
+
+/// KB write deny set (KB-PACK-4, NA-KB-16): no pack mapping or push payload may target these.
+pub const KB_WRITE_DENY_FIELDS: &[&str] = &[
+    "number",
+    "version",
+    "latest",
+    "workflow_state",
+    "kb_knowledge_base",
+    "sys_class_name",
+    "article_type",
+    "author",
+    "revised_by",
+    "ownership_group",
+    "roles",
+    "can_read_user_criteria",
+    "cannot_read_user_criteria",
+    "active",
+    "published",
+    "retired",
+    "base_version",
+    "article_id",
+];
+
+/// Returns true when `field` is forbidden as a KB write target (KB-PACK-4, NA-KB-16).
+pub fn is_kb_write_denied(field: &str, kb: &MergedKb, other_body_fields: &[&str]) -> bool {
+    let lower = field.trim().to_ascii_lowercase();
+    if lower.is_empty() || lower.starts_with("sys_") {
+        return true;
+    }
+    if KB_WRITE_DENY_FIELDS.contains(&lower.as_str()) {
+        return true;
+    }
+    let fn_cols = [
+        kb.field_names.article_type.as_str(),
+        kb.field_names.workflow_state.as_str(),
+        kb.field_names.latest.as_str(),
+        kb.field_names.knowledge_base.as_str(),
+        kb.field_names.category.as_str(),
+    ];
+    if fn_cols.iter().any(|c| c.eq_ignore_ascii_case(&lower)) {
+        return true;
+    }
+    if other_body_fields
+        .iter()
+        .any(|c| c.eq_ignore_ascii_case(&lower))
+    {
+        return true;
+    }
+    false
+}
 
 /// Problems found in a pack: `errors` make it unusable, `warnings` are advisory.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -360,6 +410,113 @@ pub fn validate_user_pack(text: &str, file: &PackFile, ootb: &MergedPack) -> Fin
         }
     }
 
+    if let Some(kb) = &file.kb {
+        // Reject `published` in editable_states (KB-PACK-3, CT-KB-54).
+        if let Some(states) = &kb.editable_states {
+            for s in states {
+                if s.trim().eq_ignore_ascii_case("published") {
+                    c.error(
+                        &["kb", "editable_states"],
+                        "`published` is never allowed in `kb.editable_states`",
+                    );
+                }
+            }
+        }
+        // Check safety key agreement with ootb (KB-PACK-3, CT-KB-105).
+        if let Some(fn_sec) = &kb.field_names {
+            let pairs = [
+                (
+                    "article_type",
+                    &fn_sec.article_type,
+                    &ootb.kb.field_names.article_type,
+                ),
+                (
+                    "workflow_state",
+                    &fn_sec.workflow_state,
+                    &ootb.kb.field_names.workflow_state,
+                ),
+                ("latest", &fn_sec.latest, &ootb.kb.field_names.latest),
+                (
+                    "knowledge_base",
+                    &fn_sec.knowledge_base,
+                    &ootb.kb.field_names.knowledge_base,
+                ),
+                ("category", &fn_sec.category, &ootb.kb.field_names.category),
+            ];
+            for (k, val, base) in pairs {
+                if let Some(v) = val
+                    && v != base
+                {
+                    c.error(
+                        &["kb", "field_names", k],
+                        format!(
+                            "safety key `kb.field_names.{k}` (`{v}`) disagrees with ootb (`{base}`)"
+                        ),
+                    );
+                }
+            }
+        }
+        if let Some(bf) = &kb.body_field {
+            if let Some(v) = &bf.html {
+                if is_kb_write_denied(v, &ootb.kb, &[ootb.kb.body_field.wiki.as_str()]) {
+                    c.error(
+                        &["kb", "body_field", "html"],
+                        format!("`{v}` is in the KB write deny set"),
+                    );
+                } else if v != &ootb.kb.body_field.html {
+                    c.error(
+                        &["kb", "body_field", "html"],
+                        format!(
+                            "safety key `kb.body_field.html` (`{v}`) disagrees with ootb (`{}`)",
+                            ootb.kb.body_field.html
+                        ),
+                    );
+                }
+            }
+            if let Some(v) = &bf.wiki {
+                if is_kb_write_denied(v, &ootb.kb, &[ootb.kb.body_field.html.as_str()]) {
+                    c.error(
+                        &["kb", "body_field", "wiki"],
+                        format!("`{v}` is in the KB write deny set"),
+                    );
+                } else if v != &ootb.kb.body_field.wiki {
+                    c.error(
+                        &["kb", "body_field", "wiki"],
+                        format!(
+                            "safety key `kb.body_field.wiki` (`{v}`) disagrees with ootb (`{}`)",
+                            ootb.kb.body_field.wiki
+                        ),
+                    );
+                }
+            }
+        }
+        // Check metadata_fields against write deny set (KB-PACK-4, CT-KB-82).
+        let body_fields = [
+            ootb.kb.body_field.html.as_str(),
+            ootb.kb.body_field.wiki.as_str(),
+        ];
+        for (local_key, target_col) in &kb.metadata_fields {
+            if is_kb_write_denied(target_col, &ootb.kb, &body_fields) {
+                c.error(
+                    &["kb", "metadata_fields", local_key],
+                    format!("`{target_col}` is in the KB write deny set"),
+                );
+            }
+        }
+        // Check templates against write deny set (KB-PACK-4, CT-KB-82).
+        for (class_name, tmpl) in &kb.templates {
+            c.table(&["kb", "templates", class_name], class_name);
+            for field in &tmpl.fields {
+                if is_kb_write_denied(field, &ootb.kb, &[]) {
+                    c.error(
+                        &["kb", "templates", class_name],
+                        format!("template field `{field}` is in the KB write deny set"),
+                    );
+                }
+            }
+        }
+    }
+
     if let Some(r) = &file.remove {
         let defined = |set: bool| set;
         for k in &r.prefixes {
@@ -532,6 +689,7 @@ mod tests {
             "catalog",
             "audit",
             "triage",
+            "kb",
             "remove",
         ] {
             assert!(
@@ -550,5 +708,61 @@ mod tests {
         assert!(encoded_query_fragment_problem("^active=true").is_some());
         assert!(encoded_query_fragment_problem("active=true^EQ").is_some());
         assert!(encoded_query_fragment_problem("=true").is_some());
+    }
+
+    /// CT-KB-54 (validate) & CT-KB-54b: narrow-only `[kb]` merge and `published` rejection.
+    #[test]
+    fn ct_kb_54_and_54b_kb_pack_merge_and_validate() {
+        assert_error(
+            "[kb]\neditable_states = [\"draft\", \"published\"]\n",
+            "`published` is never allowed",
+        );
+
+        let ootb_file = parse_pack(include_str!("ootb.pack.toml")).unwrap();
+        let user_text = format!(
+            "{HEAD}[kb]\neditable_states = [\"review\"]\nmax_attachment_bytes = 10\nallow_data_images = true\nupload_types = [\"image/png\", \"image/svg+xml\"]\n[kb.editor_profile]\nremove_elements = [\"table\"]\n"
+        );
+        let user_file = parse_pack(&user_text).unwrap();
+        let merged = MergedPack::from_layers(&[
+            (super::super::merged::PackOrigin::Ootb, &ootb_file, None),
+            (super::super::merged::PackOrigin::Profile, &user_file, None),
+        ]);
+        assert!(merged.kb.editable_states.is_empty());
+        assert_eq!(merged.kb.max_attachment_bytes, 10);
+        assert!(!merged.kb.allow_data_images);
+        assert_eq!(merged.kb.upload_types, vec!["image/png"]);
+        let profile = merged.kb.to_editor_profile();
+        assert!(!profile.elements.contains("table"));
+        assert!(!profile.elements.contains("iframe"));
+    }
+
+    /// CT-KB-82 (validate): write-denied fields in `metadata_fields`, `body_field`, `templates`.
+    #[test]
+    fn ct_kb_82_kb_write_deny_set() {
+        assert_error(
+            "[kb.metadata_fields]\nstate = \"workflow_state\"\n",
+            "KB write deny set",
+        );
+        assert_error(
+            "[kb.metadata_fields]\ncrit = \"can_read_user_criteria\"\n",
+            "KB write deny set",
+        );
+        assert_error(
+            "[kb.body_field]\nhtml = \"workflow_state\"\n",
+            "KB write deny set",
+        );
+        assert_error(
+            "[kb.templates.\"kb_template_how_to\"]\nfields = [\"kb_knowledge_base\"]\n",
+            "KB write deny set",
+        );
+    }
+
+    /// CT-KB-105 (validate): `field_names.workflow_state` disagreeing with ootb is rejected.
+    #[test]
+    fn ct_kb_105_field_names_safety_key() {
+        assert_error(
+            "[kb.field_names]\nworkflow_state = \"u_stage\"\n",
+            "disagrees with ootb",
+        );
     }
 }
