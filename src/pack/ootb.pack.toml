@@ -134,6 +134,21 @@ category = "kb_category"
 [kb.body_field]
 html = "text"
 wiki = "wiki"
+# Verified in ADR-0006 (F-2): sys_documentation lists `markdown` on kb_knowledge.
+markdown = "markdown"
+
+# Verified in ADR-0006 (F-13): ordered HTML body columns for the four standard templates.
+[kb.templates."kb_template_faq"]
+fields = ["kb_question", "kb_answer"]
+
+[kb.templates."kb_template_how_to"]
+fields = ["kb_introduction", "kb_instructions"]
+
+[kb.templates."kb_template_what_is"]
+fields = ["kb_introduction", "kb_explanation"]
+
+[kb.templates."kb_template_kcs_article"]
+fields = ["kb_issue", "kb_environment", "kb_cause", "kb_resolution"]
 
 [kb.editor_profile]
 remove_elements = []

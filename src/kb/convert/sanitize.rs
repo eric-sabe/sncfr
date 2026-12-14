@@ -59,7 +59,9 @@ pub fn default_allowed_attributes() -> BTreeMap<String, BTreeSet<String>> {
         ("pre", &["class"]),
         ("code", &["class"]),
         ("span", &["class"]),
-        ("div", &["class"]),
+        // ADR-0006 F-14: `div[id]` is further restricted in `attribute_filter` and
+        // `inspect_for_findings` to `kbblock_*` Knowledge Block references only.
+        ("div", &["class", "id"]),
     ];
     for (tag, attrs) in pairs {
         map.insert(
@@ -240,10 +242,14 @@ pub fn sanitize_html(raw_html: &str, profile: &EditorProfile) -> SanitizedBody {
     builder.url_schemes(schemes);
     builder.url_relative(ammonia::UrlRelative::PassThrough);
 
-    // Strip disallowed `data:` URLs (anything other than `data:image/{png,jpeg,gif,webp}` on img)
+    // Strip disallowed `data:` URLs (anything other than `data:image/{png,jpeg,gif,webp}` on img),
+    // restrict `div[id]` strictly to `kbblock_*` Knowledge Block identifiers (ADR-0006 F-14),
     // and ensure `a[target]` always gets `rel="noopener noreferrer"` (via link_rel above).
     let allow_data = profile.allow_data_images;
     builder.attribute_filter(move |element, attribute, value| {
+        if element == "div" && attribute == "id" && !value.starts_with("kbblock_") {
+            return None;
+        }
         if (attribute == "href" || attribute == "src")
             && is_disallowed_scheme(value, element, allow_data)
         {
@@ -334,7 +340,8 @@ fn inspect_for_findings(
         let allowed_attrs = profile.attributes.get(&tag);
         for (attr_name, attr_val) in el.attrs() {
             let lower = attr_name.to_ascii_lowercase();
-            let is_allowed = allowed_attrs.is_some_and(|set| set.contains(&lower));
+            let is_allowed = allowed_attrs.is_some_and(|set| set.contains(&lower))
+                && !(tag == "div" && lower == "id" && !attr_val.starts_with("kbblock_"));
             if !is_allowed {
                 let severity = if matches!(lower.as_str(), "href" | "src") {
                     FindingSeverity::Error
@@ -501,6 +508,31 @@ mod tests {
             sanitized.findings().iter().any(|f| {
                 f.id.starts_with("http-link:") && f.severity == FindingSeverity::Warning
             })
+        );
+    }
+
+    /// ADR-0006 F-14: `div[id="kbblock_*"]` survives sanitization; arbitrary `div[id]` is stripped.
+    #[test]
+    fn f14_kbblock_div_id_preserved_other_div_id_stripped() {
+        let html = "<div id=\"kbblock_KBB0001234_1700000000000_kbblock\" class=\"kb-block-content-item mceNonEditable\"><div class=\"block-info\">KBB0001234</div></div><div id=\"arbitrary\">Hello</div>";
+        let sanitized = sanitize_html(html, &EditorProfile::default());
+        assert!(
+            sanitized
+                .html()
+                .contains("id=\"kbblock_KBB0001234_1700000000000_kbblock\"")
+        );
+        assert!(!sanitized.html().contains("id=\"arbitrary\""));
+        assert!(
+            sanitized
+                .findings()
+                .iter()
+                .any(|f| f.id == "sanitized:div.2@id" && f.severity == FindingSeverity::Warning)
+        );
+        assert!(
+            !sanitized
+                .findings()
+                .iter()
+                .any(|f| f.id == "sanitized:div.1@id")
         );
     }
 }

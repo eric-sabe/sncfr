@@ -765,4 +765,28 @@ mod tests {
             "disagrees with ootb",
         );
     }
+
+    /// CT-KB-111: After item 7.0, the bundled `ootb` `[kb]` section carries all 4 standard templates
+    /// verified in ADR-0006 (F-13) and validates cleanly.
+    #[test]
+    fn ct_kb_111_ootb_kb_templates_from_adr_0006() {
+        let ootb = active();
+        assert_eq!(ootb.kb.body_field.markdown.as_deref(), Some("markdown"));
+        assert_eq!(
+            ootb.kb.templates["kb_template_faq"].fields,
+            vec!["kb_question", "kb_answer"]
+        );
+        assert_eq!(
+            ootb.kb.templates["kb_template_how_to"].fields,
+            vec!["kb_introduction", "kb_instructions"]
+        );
+        assert_eq!(
+            ootb.kb.templates["kb_template_what_is"].fields,
+            vec!["kb_introduction", "kb_explanation"]
+        );
+        assert_eq!(
+            ootb.kb.templates["kb_template_kcs_article"].fields,
+            vec!["kb_issue", "kb_environment", "kb_cause", "kb_resolution"]
+        );
+    }
 }

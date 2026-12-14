@@ -701,6 +701,13 @@ fn write_table_row(out: &mut String, cells: &[String], col_count: usize) {
 }
 
 fn detect_knowledge_block(el: &scraper::node::Element) -> Option<String> {
+    if let Some(id) = el.attr("id")
+        && id.starts_with("kbblock_")
+    {
+        // ADR-0006 F-14: `<div id="kbblock_KBB0001234_<epoch_ms>_kbblock" class="kb-block-content-item mceNonEditable">`.
+        let label = id.split('_').nth(1).filter(|s| !s.is_empty()).unwrap_or(id);
+        return Some(label.to_string());
+    }
     if let Some(id) = el
         .attr("data-kb-block")
         .or_else(|| el.attr("data-block-id"))
@@ -709,9 +716,12 @@ fn detect_knowledge_block(el: &scraper::node::Element) -> Option<String> {
         return Some(id.to_string());
     }
     if let Some(class) = el.attr("class")
-        && class
-            .split_whitespace()
-            .any(|c| matches!(c, "kb-block" | "sn-kb-block" | "knowledge-block"))
+        && class.split_whitespace().any(|c| {
+            matches!(
+                c,
+                "kb-block-content-item" | "kb-block" | "sn-kb-block" | "knowledge-block"
+            )
+        })
     {
         let label = el
             .attr("id")
@@ -1094,17 +1104,20 @@ mod tests {
         assert_eq!(a.findings, b.findings);
     }
 
-    /// CT-KB-14 (golden): Knowledge block preserved verbatim as raw HTML with warning naming the block.
+    /// CT-KB-14 (golden): Knowledge block (ADR-0006 F-14) preserved verbatim as raw HTML with warning naming the block.
     #[test]
     fn ct_kb_14_knowledge_block() {
-        let html =
-            "<p>Intro</p><div data-kb-block=\"KBBLK0001\" class=\"kb-block\">Block content</div>";
+        let html = "<p>Intro</p><div id=\"kbblock_KBB0001234_1700000000000_kbblock\" class=\"kb-block-content-item mceNonEditable\"><div class=\"block-info\">KBB0001234<br><span class=\"block-info\">Shared notice</span></div></div>";
         let conv = html_to_markdown(html, &HtmlToMdOptions::default());
-        assert!(conv.output.contains("data-kb-block=\"KBBLK0001\""));
+        assert!(
+            conv.output
+                .contains("id=\"kbblock_KBB0001234_1700000000000_kbblock\"")
+        );
+        assert!(conv.output.contains("kb-block-content-item"));
         assert!(conv.findings.iter().any(|f| {
             f.id.starts_with("knowledge-block:")
                 && f.severity == FindingSeverity::Warning
-                && f.message.contains("KBBLK0001")
+                && f.message.contains("KBB0001234")
         }));
     }
 

@@ -172,13 +172,45 @@ impl Default for KbBodyFields {
         Self {
             html: "text".into(),
             wiki: "wiki".into(),
-            markdown: None,
+            // ADR-0006 (F-2)
+            markdown: Some("markdown".into()),
         }
     }
 }
 
 impl Default for MergedKb {
     fn default() -> Self {
+        // ADR-0006 (F-13): standard template columns bundled in ootb.pack.toml.
+        let mut templates = BTreeMap::new();
+        templates.insert(
+            "kb_template_faq".into(),
+            KbTemplateFile {
+                fields: vec!["kb_question".into(), "kb_answer".into()],
+            },
+        );
+        templates.insert(
+            "kb_template_how_to".into(),
+            KbTemplateFile {
+                fields: vec!["kb_introduction".into(), "kb_instructions".into()],
+            },
+        );
+        templates.insert(
+            "kb_template_what_is".into(),
+            KbTemplateFile {
+                fields: vec!["kb_introduction".into(), "kb_explanation".into()],
+            },
+        );
+        templates.insert(
+            "kb_template_kcs_article".into(),
+            KbTemplateFile {
+                fields: vec![
+                    "kb_issue".into(),
+                    "kb_environment".into(),
+                    "kb_cause".into(),
+                    "kb_resolution".into(),
+                ],
+            },
+        );
         Self {
             editable_states: vec!["draft".into()],
             required_fields: Vec::new(),
@@ -195,7 +227,7 @@ impl Default for MergedKb {
             field_names: KbFieldNames::default(),
             body_field: KbBodyFields::default(),
             metadata_fields: BTreeMap::new(),
-            templates: BTreeMap::new(),
+            templates,
             editor_remove_elements: BTreeSet::new(),
             editor_remove_attributes: BTreeSet::new(),
             safety_key_conflicts: Vec::new(),

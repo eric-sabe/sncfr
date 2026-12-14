@@ -24,7 +24,9 @@ pub fn workflow_state_label(state: &str) -> String {
     match state.trim().to_ascii_lowercase().as_str() {
         "draft" => "draft (saved, not submitted)".to_string(),
         "review" => "review (approval pending)".to_string(),
-        "scheduled" | "scheduled_for_publish" => "scheduled for publish".to_string(),
+        "scheduled" | "scheduled_publish" | "scheduled_for_publish" => {
+            "scheduled for publish".to_string()
+        }
         "published" => "published".to_string(),
         "outdated" => "outdated".to_string(),
         "pending_retirement" => "pending retirement".to_string(),
