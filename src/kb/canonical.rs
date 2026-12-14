@@ -413,6 +413,25 @@ fn is_block_element(tag: &str) -> bool {
 }
 
 fn trim_block_children(children: &mut Vec<CanonicalNode>) {
+    // Remove inter-element whitespace-only text nodes adjacent to any block element
+    // (e.g. `\n` emitted by comrak between `<ul>`/`<li>` or `<table>`/`<tr>`/`<td>`,
+    // which ServiceNow collapses on save). Preserves spaces between inline elements.
+    let mut cleaned = Vec::with_capacity(children.len());
+    for i in 0..children.len() {
+        let is_ws_only = matches!(&children[i], CanonicalNode::Text(s) if s.trim().is_empty());
+        if is_ws_only {
+            let prev_is_block = i > 0
+                && matches!(&children[i - 1], CanonicalNode::Element { tag, .. } if is_block_element(tag));
+            let next_is_block = i + 1 < children.len()
+                && matches!(&children[i + 1], CanonicalNode::Element { tag, .. } if is_block_element(tag));
+            if prev_is_block || next_is_block {
+                continue;
+            }
+        }
+        cleaned.push(children[i].clone());
+    }
+    *children = cleaned;
+
     // Trim leading whitespace text nodes.
     while let Some(first) = children.first_mut() {
         match first {
@@ -734,5 +753,28 @@ mod tests {
         let tb = CanonicalTree::parse(b, DEFAULT_MAX_BODY_BYTES).unwrap();
         assert_eq!(ta.hash(), tb.hash());
         assert!(ta.compare(&tb).is_empty());
+    }
+
+    /// Bug #3 regression: pretty-printed vs minified `<ul>` and `<table>` HTML have identical
+    /// canonical hashes while inline spaces between `<strong>`/`<em>` remain preserved.
+    #[test]
+    fn canonical_ignores_inter_element_ws_in_lists_and_tables() {
+        let pretty = "<h2>Steps</h2>\n<ul>\n<li>One</li>\n<li>Two</li>\n</ul>\n<table>\n<thead>\n<tr>\n<th>A</th>\n<th>B</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>1</td>\n<td>2</td>\n</tr>\n</tbody>\n</table>\n<p><strong>hi</strong> <em>there</em></p>";
+        let compact = "<h2>Steps</h2><ul><li>One</li><li>Two</li></ul><table><thead><tr><th>A</th><th>B</th></tr></thead><tbody><tr><td>1</td><td>2</td></tr></tbody></table><p><strong>hi</strong> <em>there</em></p>";
+        let tp = CanonicalTree::parse(pretty, DEFAULT_MAX_BODY_BYTES).unwrap();
+        let tc = CanonicalTree::parse(compact, DEFAULT_MAX_BODY_BYTES).unwrap();
+        assert_eq!(tp.hash(), tc.hash());
+        assert!(tp.compare(&tc).is_empty());
+
+        let no_inline_space = "<p><strong>hi</strong><em>there</em></p>";
+        let with_inline_space = "<p><strong>hi</strong> <em>there</em></p>";
+        assert_ne!(
+            CanonicalTree::parse(no_inline_space, DEFAULT_MAX_BODY_BYTES)
+                .unwrap()
+                .hash(),
+            CanonicalTree::parse(with_inline_space, DEFAULT_MAX_BODY_BYTES)
+                .unwrap()
+                .hash()
+        );
     }
 }

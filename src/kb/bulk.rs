@@ -9,7 +9,8 @@ use crate::kb::fsio::{ArticleDir, validate_kb_number};
 use crate::kb::model::ReadRestricted;
 use crate::kb::pull::{PullOptions, pull_resolved_row};
 use crate::kb::remote::{
-    KbVersionRow, extract_dv, fetch_record_by_sys_id, kb_query_fields, parse_kb_row,
+    KbVersionRow, check_kb_base_read_restricted, extract_dv, fetch_record_by_sys_id,
+    kb_query_fields, parse_kb_row,
 };
 use crate::output::ResolvedOutputFormat;
 use crate::pack::merged::MergedKb;
@@ -315,6 +316,7 @@ pub async fn execute_kb_bulk_pull(
         .collect();
 
     let mut failure_codes: Vec<u8> = Vec::new();
+    let mut kb_level_restricted: Option<ReadRestricted> = None;
     for meta_row in all_rows {
         state.cursor = Some(meta_row.sys_id.clone());
 
@@ -346,19 +348,6 @@ pub async fn execute_kb_bulk_pull(
             continue;
         }
 
-        // Restricted skip unless `--include-restricted` (OQ-KB-10, CT-KB-103).
-        if !opts.selection.include_restricted && meta_row.read_restricted != ReadRestricted::False {
-            state.restricted += 1;
-            state.results.push(BulkArticleResult {
-                number: meta_row.number,
-                sys_id: meta_row.sys_id,
-                status: "restricted".to_string(),
-                exit_code: None,
-                error: None,
-            });
-            continue;
-        }
-
         // Incremental skip when local state already matches `sys_id` and `sys_mod_count` (KB-BULK-5, CT-KB-49b).
         let dir_path = opts.root.join(&meta_row.number);
         if dir_path.join(".snkb-state.json").exists()
@@ -376,6 +365,32 @@ pub async fn execute_kb_bulk_pull(
                 error: None,
             });
             continue;
+        }
+
+        // Restricted skip unless `--include-restricted` (OQ-KB-10, CT-KB-103, ADR-0006):
+        // probe `kb_uc_can_read_mtom` / `kb_uc_cannot_read_mtom` once per KB when article-level
+        // fields are empty so `read_restricted: unknown` / `true` articles are skipped.
+        if !opts.selection.include_restricted {
+            let effective_restricted = if meta_row.read_restricted == ReadRestricted::False {
+                if kb_level_restricted.is_none() {
+                    kb_level_restricted =
+                        Some(check_kb_base_read_restricted(client, &kb_sys_id).await);
+                }
+                kb_level_restricted.unwrap_or(ReadRestricted::Unknown)
+            } else {
+                meta_row.read_restricted
+            };
+            if effective_restricted != ReadRestricted::False {
+                state.restricted += 1;
+                state.results.push(BulkArticleResult {
+                    number: meta_row.number,
+                    sys_id: meta_row.sys_id,
+                    status: "restricted".to_string(),
+                    exit_code: None,
+                    error: None,
+                });
+                continue;
+            }
         }
 
         // Fetch full record body (and template table if needed) and export.

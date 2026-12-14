@@ -419,7 +419,7 @@ impl<'a> RenderCtx<'a> {
                     out.push('[');
                     out.push_str(if label.is_empty() { href } else { label });
                     out.push_str("](");
-                    out.push_str(href);
+                    push_md_destination(out, href);
                     if let Some(t) = title {
                         out.push_str(" \"");
                         out.push_str(&t.replace('"', "\\\""));
@@ -465,7 +465,7 @@ impl<'a> RenderCtx<'a> {
                 out.push_str("![");
                 out.push_str(alt);
                 out.push_str("](");
-                out.push_str(&resolved_src);
+                push_md_destination(out, &resolved_src);
                 if let Some(t) = title {
                     out.push_str(" \"");
                     out.push_str(&t.replace('"', "\\\""));
@@ -818,6 +818,21 @@ fn escape_html_text(s: &str) -> String {
 
 fn escape_html_attr(s: &str) -> String {
     escape_html_text(s).replace('"', "&quot;")
+}
+
+/// Emits a CommonMark/GFM link or image destination, wrapping in `<...>` when it contains
+/// ASCII whitespace or parentheses so filenames with spaces round-trip cleanly.
+fn push_md_destination(out: &mut String, dest: &str) {
+    if dest
+        .chars()
+        .any(|c| c.is_ascii_whitespace() || matches!(c, '(' | ')' | '<' | '>'))
+    {
+        out.push('<');
+        out.push_str(dest);
+        out.push('>');
+    } else {
+        out.push_str(dest);
+    }
 }
 
 fn is_void_tag(tag: &str) -> bool {
