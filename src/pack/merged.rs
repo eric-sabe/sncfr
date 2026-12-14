@@ -1,8 +1,9 @@
 //! The merged, read-only view of all pack layers that the rest of sncfr consumes.
 
 use super::schema::{
-    CapabilitiesSeed, CatalogSection, ChoiceSetFile, DefaultFields, GroupsSection, PackFile,
-    PackStatus, RecipeFile, RuleFile, TriageSection,
+    CapabilitiesSeed, CatalogSection, ChoiceSetFile, DefaultFields, GroupsSection,
+    KbBodyFieldSection, KbEditorProfileSection, KbFieldNamesSection, KbSection, KbTemplateFile,
+    PackFile, PackStatus, RecipeFile, RuleFile, TriageSection,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -113,6 +114,319 @@ impl PackSummary {
     }
 }
 
+/// Merged `[kb]` configuration (KB-PACK-1..4).
+///
+/// Safety keys (`field_names`, `body_field`) must match across every layer that sets them;
+/// all other limits/allowlists merge strictly narrow-only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MergedKb {
+    pub editable_states: Vec<String>,
+    pub required_fields: Vec<String>,
+    pub max_attachment_bytes: u64,
+    pub max_body_bytes: usize,
+    pub upload_types: Vec<String>,
+    pub max_uploads_per_push: usize,
+    pub allow_data_images: bool,
+    pub field_names: KbFieldNames,
+    pub body_field: KbBodyFields,
+    pub metadata_fields: BTreeMap<String, String>,
+    pub templates: BTreeMap<String, KbTemplateFile>,
+    pub editor_remove_elements: BTreeSet<String>,
+    pub editor_remove_attributes: BTreeSet<String>,
+    /// Populated when two layers disagree on a safety key (`field_names` or `body_field`).
+    pub safety_key_conflicts: Vec<String>,
+    /// True if any `[kb]` setting came from a `draft` pack (0.2.0 NA-14 / CT-KB-93).
+    pub from_draft: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct KbFieldNames {
+    pub article_type: String,
+    pub workflow_state: String,
+    pub latest: String,
+    pub knowledge_base: String,
+    pub category: String,
+}
+
+impl Default for KbFieldNames {
+    fn default() -> Self {
+        Self {
+            article_type: "article_type".into(),
+            workflow_state: "workflow_state".into(),
+            latest: "latest".into(),
+            knowledge_base: "kb_knowledge_base".into(),
+            category: "kb_category".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct KbBodyFields {
+    pub html: String,
+    pub wiki: String,
+    pub markdown: Option<String>,
+}
+
+impl Default for KbBodyFields {
+    fn default() -> Self {
+        Self {
+            html: "text".into(),
+            wiki: "wiki".into(),
+            markdown: None,
+        }
+    }
+}
+
+impl Default for MergedKb {
+    fn default() -> Self {
+        Self {
+            editable_states: vec!["draft".into()],
+            required_fields: Vec::new(),
+            max_attachment_bytes: 52_428_800,
+            max_body_bytes: 5_242_880,
+            upload_types: vec![
+                "image/png".into(),
+                "image/jpeg".into(),
+                "image/gif".into(),
+                "image/webp".into(),
+            ],
+            max_uploads_per_push: 20,
+            allow_data_images: false,
+            field_names: KbFieldNames::default(),
+            body_field: KbBodyFields::default(),
+            metadata_fields: BTreeMap::new(),
+            templates: BTreeMap::new(),
+            editor_remove_elements: BTreeSet::new(),
+            editor_remove_attributes: BTreeSet::new(),
+            safety_key_conflicts: Vec::new(),
+            from_draft: false,
+        }
+    }
+}
+
+impl MergedKb {
+    /// True when this equals the bundled `ootb` `[kb]` defaults (keeps pre-0.3.0 `ootb` pack hash stable, AN-KB-6).
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Builds the effective [`crate::kb::convert::EditorProfile`] narrowed by all layers.
+    pub fn to_editor_profile(&self) -> crate::kb::convert::EditorProfile {
+        let p = crate::kb::convert::EditorProfile {
+            allow_data_images: self.allow_data_images,
+            ..Default::default()
+        };
+        let remove_el: Vec<String> = self.editor_remove_elements.iter().cloned().collect();
+        let remove_attr: Vec<String> = self.editor_remove_attributes.iter().cloned().collect();
+        p.narrow(&remove_el, &remove_attr)
+    }
+
+    fn apply_layer(&mut self, origin: PackOrigin, status: PackStatus, kb: &KbSection) {
+        if status == PackStatus::Draft {
+            self.from_draft = true;
+        }
+        let is_ootb = origin == PackOrigin::Ootb;
+
+        if let Some(states) = &kb.editable_states {
+            let cleaned: Vec<String> = states
+                .iter()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty() && s != "published")
+                .collect();
+            if is_ootb {
+                self.editable_states = cleaned;
+            } else {
+                self.editable_states.retain(|s| cleaned.contains(s));
+            }
+        }
+        if let Some(req) = &kb.required_fields {
+            for f in req {
+                if !self.required_fields.contains(f) {
+                    self.required_fields.push(f.clone());
+                }
+            }
+        }
+        if let Some(cap) = kb.max_attachment_bytes {
+            self.max_attachment_bytes = if is_ootb {
+                cap
+            } else {
+                self.max_attachment_bytes.min(cap)
+            };
+        }
+        if let Some(cap) = kb.max_body_bytes {
+            self.max_body_bytes = if is_ootb {
+                cap
+            } else {
+                self.max_body_bytes.min(cap)
+            };
+        }
+        if let Some(types) = &kb.upload_types {
+            let safe_types: Vec<String> = types
+                .iter()
+                .map(|t| t.trim().to_ascii_lowercase())
+                .filter(|t| !is_forbidden_upload_type(t))
+                .collect();
+            if is_ootb {
+                self.upload_types = safe_types;
+            } else {
+                self.upload_types.retain(|t| safe_types.contains(t));
+            }
+        }
+        if let Some(cap) = kb.max_uploads_per_push {
+            self.max_uploads_per_push = if is_ootb {
+                cap
+            } else {
+                self.max_uploads_per_push.min(cap)
+            };
+        }
+        if let Some(allow) = kb.allow_data_images {
+            self.allow_data_images = if is_ootb {
+                allow
+            } else {
+                self.allow_data_images && allow
+            };
+        }
+
+        // Safety keys: field_names and body_field must agree across layers.
+        if let Some(fn_sec) = &kb.field_names {
+            let pairs = [
+                (
+                    "field_names.article_type",
+                    &fn_sec.article_type,
+                    &mut self.field_names.article_type,
+                ),
+                (
+                    "field_names.workflow_state",
+                    &fn_sec.workflow_state,
+                    &mut self.field_names.workflow_state,
+                ),
+                (
+                    "field_names.latest",
+                    &fn_sec.latest,
+                    &mut self.field_names.latest,
+                ),
+                (
+                    "field_names.knowledge_base",
+                    &fn_sec.knowledge_base,
+                    &mut self.field_names.knowledge_base,
+                ),
+                (
+                    "field_names.category",
+                    &fn_sec.category,
+                    &mut self.field_names.category,
+                ),
+            ];
+            for (key, incoming, current) in pairs {
+                if let Some(val) = incoming {
+                    if is_ootb {
+                        *current = val.clone();
+                    } else if current != val {
+                        self.safety_key_conflicts.push(format!(
+                            "kb.{key}: layer sets `{val}` which disagrees with `{current}`"
+                        ));
+                    }
+                }
+            }
+        }
+
+        if let Some(bf) = &kb.body_field {
+            if let Some(val) = &bf.html {
+                if is_ootb {
+                    self.body_field.html = val.clone();
+                } else if &self.body_field.html != val {
+                    self.safety_key_conflicts.push(format!(
+                        "kb.body_field.html: layer sets `{val}` which disagrees with `{}`",
+                        self.body_field.html
+                    ));
+                }
+            }
+            if let Some(val) = &bf.wiki {
+                if is_ootb {
+                    self.body_field.wiki = val.clone();
+                } else if &self.body_field.wiki != val {
+                    self.safety_key_conflicts.push(format!(
+                        "kb.body_field.wiki: layer sets `{val}` which disagrees with `{}`",
+                        self.body_field.wiki
+                    ));
+                }
+            }
+            if let Some(val) = &bf.markdown {
+                if is_ootb {
+                    self.body_field.markdown = Some(val.clone());
+                } else if let Some(cur) = &self.body_field.markdown
+                    && cur != val
+                {
+                    self.safety_key_conflicts.push(format!(
+                        "kb.body_field.markdown: layer sets `{val}` which disagrees with `{cur}`"
+                    ));
+                } else if self.body_field.markdown.is_none() {
+                    self.body_field.markdown = Some(val.clone());
+                }
+            }
+        }
+
+        // Fact maps: override key by key.
+        for (k, v) in &kb.metadata_fields {
+            self.metadata_fields.insert(k.clone(), v.clone());
+        }
+        for (k, v) in &kb.templates {
+            self.templates.insert(k.clone(), v.clone());
+        }
+
+        // Editor profile: union of removals -> strict intersection of allowlist.
+        if let Some(ep) = &kb.editor_profile {
+            for el in &ep.remove_elements {
+                self.editor_remove_elements.insert(el.to_ascii_lowercase());
+            }
+            for attr in &ep.remove_attributes {
+                self.editor_remove_attributes
+                    .insert(attr.to_ascii_lowercase());
+            }
+        }
+    }
+
+    pub fn to_section(&self) -> KbSection {
+        KbSection {
+            editable_states: Some(self.editable_states.clone()),
+            required_fields: Some(self.required_fields.clone()),
+            max_attachment_bytes: Some(self.max_attachment_bytes),
+            max_body_bytes: Some(self.max_body_bytes),
+            upload_types: Some(self.upload_types.clone()),
+            max_uploads_per_push: Some(self.max_uploads_per_push),
+            allow_data_images: Some(self.allow_data_images),
+            field_names: Some(KbFieldNamesSection {
+                article_type: Some(self.field_names.article_type.clone()),
+                workflow_state: Some(self.field_names.workflow_state.clone()),
+                latest: Some(self.field_names.latest.clone()),
+                knowledge_base: Some(self.field_names.knowledge_base.clone()),
+                category: Some(self.field_names.category.clone()),
+            }),
+            body_field: Some(KbBodyFieldSection {
+                html: Some(self.body_field.html.clone()),
+                wiki: Some(self.body_field.wiki.clone()),
+                markdown: self.body_field.markdown.clone(),
+            }),
+            metadata_fields: self.metadata_fields.clone(),
+            templates: self.templates.clone(),
+            editor_profile: Some(KbEditorProfileSection {
+                remove_elements: self.editor_remove_elements.iter().cloned().collect(),
+                remove_attributes: self.editor_remove_attributes.iter().cloned().collect(),
+            }),
+        }
+    }
+}
+
+/// Returns true for MIME types that are never permitted for KB attachment uploads (KB-ATT-6, NA-KB-20).
+pub fn is_forbidden_upload_type(mime: &str) -> bool {
+    let m = mime.trim().to_ascii_lowercase();
+    m.starts_with("text/")
+        || m.contains("svg")
+        || m.contains("html")
+        || m.contains("xml")
+        || m.contains("javascript")
+        || m.contains("ecmascript")
+}
+
 /// One loaded layer, as reported by `pack show` / `doctor`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LayerInfo {
@@ -144,6 +458,8 @@ pub struct MergedPack {
     pub recipes: BTreeMap<String, Sourced<RecipeFile>>,
     pub catalog: CatalogSection,
     pub triage: TriageSection,
+    #[serde(skip_serializing_if = "MergedKb::is_default")]
+    pub kb: MergedKb,
     pub doctor_absent_tables_ok: Vec<String>,
     pub capabilities: CapabilitiesSeed,
     pub safety: SafetyKeys,
@@ -170,6 +486,7 @@ impl MergedPack {
             recipes: BTreeMap::new(),
             catalog: CatalogSection::default(),
             triage: TriageSection::default(),
+            kb: MergedKb::default(),
             doctor_absent_tables_ok: Vec::new(),
             capabilities: CapabilitiesSeed::default(),
             safety: SafetyKeys::default(),
@@ -352,6 +669,7 @@ impl MergedPack {
                     agent_write_marker: Some(m),
                 }),
             triage: Some(self.triage.clone()),
+            kb: Some(self.kb.to_section()),
             remove: None,
         }
     }
@@ -507,6 +825,9 @@ impl MergedPack {
             if !d.absent_tables_ok.is_empty() {
                 self.doctor_absent_tables_ok.clone_from(&d.absent_tables_ok);
             }
+        }
+        if let Some(kb) = &file.kb {
+            self.kb.apply_layer(origin, file.status, kb);
         }
         if let Some(c) = &file.capabilities {
             let seed = &mut self.capabilities;

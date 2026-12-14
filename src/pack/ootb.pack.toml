@@ -114,3 +114,27 @@ values = [
   { value = "7", label = "Closed" },
   { value = "8", label = "Canceled", aliases = ["cancelled"] },
 ]
+
+[kb]
+editable_states = ["draft"]
+required_fields = []
+max_attachment_bytes = 52428800
+max_body_bytes = 5242880
+upload_types = ["image/png", "image/jpeg", "image/gif", "image/webp"]
+max_uploads_per_push = 20
+allow_data_images = false
+
+[kb.field_names]
+article_type = "article_type"
+workflow_state = "workflow_state"
+latest = "latest"
+knowledge_base = "kb_knowledge_base"
+category = "kb_category"
+
+[kb.body_field]
+html = "text"
+wiki = "wiki"
+
+[kb.editor_profile]
+remove_elements = []
+remove_attributes = []
