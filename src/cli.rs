@@ -196,6 +196,24 @@ pub enum KbCommands {
 
     /// Show local/remote sync status, versions, push target, and freshness (KB-STAT-1..3)
     Status(KbStatusArgs),
+
+    /// Show five-category local and remote changes for KB article directories (KB-DIFF-1..4)
+    Diff(KbDiffArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct KbDiffArgs {
+    /// One or more KB article numbers or directory paths
+    #[arg(required_unless_present = "all", num_args = 0..)]
+    pub targets: Vec<String>,
+
+    /// Diff all article directories under `--root`
+    #[arg(long)]
+    pub all: bool,
+
+    /// Compare local files against the recorded baseline offline (zero network requests)
+    #[arg(long)]
+    pub offline: bool,
 }
 
 #[derive(Debug, Clone, Args)]

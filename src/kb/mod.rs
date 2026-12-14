@@ -4,6 +4,7 @@
 
 pub mod canonical;
 pub mod convert;
+pub mod diff;
 pub mod fsio;
 pub mod model;
 pub mod pull;

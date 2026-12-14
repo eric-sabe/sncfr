@@ -436,3 +436,37 @@ async fn ct_kb_05_33_pull_attachments_and_403_resilience() {
             .any(|a| a["local"] == "assets/secret.png" && a["missing"] == "acl")
     );
 }
+
+/// CT-KB-45b: `kb diff --offline` sends zero requests and reports remote fields as `null`.
+#[test]
+fn ct_kb_45b_diff_offline_zero_requests_null_remote() {
+    let tmp = TempDir::new().unwrap();
+    let html = "<p>Line 1</p>";
+    let md = "Line 1\n\nLine 2\n";
+    write_test_article_dir(tmp.path(), "KB0001240", html, md);
+
+    let out = sncfr_bin()
+        .args([
+            "kb",
+            "--root",
+            tmp.path().to_str().unwrap(),
+            "diff",
+            "KB0001240",
+            "--offline",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["offline"], true);
+    assert_eq!(json["local_editorial"]["changed"], true);
+    assert!(json["remote_editorial"].is_null());
+    assert!(json["metadata"]["remote_changed"].is_null());
+    assert!(json["conversion_only"].is_null());
+}
