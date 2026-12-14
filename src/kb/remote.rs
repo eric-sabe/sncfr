@@ -376,6 +376,44 @@ pub async fn fetch_versions_by_number(
         .collect())
 }
 
+/// Fetches `kb_knowledge` versions for up to many article numbers in batches of 100 (KB-STAT-3, CT-KB-46b).
+pub async fn fetch_versions_batched(
+    client: &ReadOnlyClient,
+    numbers: &[String],
+    kb: &MergedKb,
+    include_body: bool,
+) -> Result<BTreeMap<String, Vec<KbVersionRow>>, SncfrError> {
+    let mut by_number: BTreeMap<String, Vec<KbVersionRow>> = BTreeMap::new();
+    let fields = kb_query_fields(kb, include_body);
+    for chunk in numbers.chunks(100) {
+        let mut safe = Vec::with_capacity(chunk.len());
+        for n in chunk {
+            safe.push(crate::untrusted::query_list_value(n)?.to_string());
+        }
+        let query = format!("numberIN{}^ORDERBYDESCsys_updated_on", safe.join(","));
+        let resp: TableListResponse = client
+            .get_json(
+                "/api/now/table/kb_knowledge",
+                &[
+                    ("sysparm_query", query.as_str()),
+                    ("sysparm_fields", fields.as_str()),
+                    ("sysparm_display_value", "all"),
+                    ("sysparm_exclude_reference_link", "true"),
+                    ("sysparm_no_count", "true"),
+                ],
+            )
+            .await?;
+        for row in &resp.result {
+            let parsed = parse_kb_row(row, kb, None);
+            by_number
+                .entry(parsed.number.clone())
+                .or_default()
+                .push(parsed);
+        }
+    }
+    Ok(by_number)
+}
+
 /// Fetches a single `kb_knowledge` (or `kb_template_*` class table) record by `sys_id`.
 pub async fn fetch_record_by_sys_id(
     client: &ReadOnlyClient,

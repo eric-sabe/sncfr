@@ -193,6 +193,20 @@ pub enum KbCommands {
 
     /// Validate round-trip and local fidelity of exported KB article directories offline (KB-VAL-1..7)
     Validate(KbValidateArgs),
+
+    /// Show local/remote sync status, versions, push target, and freshness (KB-STAT-1..3)
+    Status(KbStatusArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct KbStatusArgs {
+    /// One or more KB article numbers or directory paths
+    #[arg(required_unless_present = "all", num_args = 0..)]
+    pub targets: Vec<String>,
+
+    /// Check all article directories under `--root`
+    #[arg(long)]
+    pub all: bool,
 }
 
 #[derive(Debug, Clone, Args)]

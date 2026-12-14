@@ -8,6 +8,7 @@ pub mod fsio;
 pub mod model;
 pub mod pull;
 pub mod remote;
+pub mod status;
 pub mod validate;
 
 use crate::cli::{KbConvertArgs, KbConvertTarget};
