@@ -657,6 +657,55 @@ impl ReadOnlyClient {
         Ok(bytes.to_vec())
     }
 
+    /// Streams an authenticated `GET` response and aborts as soon as more than `cap` bytes are
+    /// received, regardless of `Content-Length` (KB-ATT-5, CT-KB-101).
+    ///
+    /// Returns `Ok(Ok(bytes))` when within `cap`, `Ok(Err(read_so_far))` when the stream exceeds
+    /// `cap`, and `Err(SncfrError)` on HTTP or transport errors.
+    pub async fn get_bytes_capped(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+        cap: u64,
+    ) -> Result<Result<Vec<u8>, u64>, SncfrError> {
+        let url = self.endpoint_url(path)?;
+        crate::debug_log!(
+            "http",
+            "GET (bytes-capped cap={cap}) {path} auth=[{}]",
+            self.auth.debug_summary()
+        );
+        let started = Instant::now();
+        let mut resp = self
+            .send(crate::policy::RequestKind::Read, path, || {
+                self.auth.apply(
+                    self.http
+                        .get(url.clone())
+                        .header(ACCEPT, "*/*")
+                        .query(query),
+                )
+            })
+            .await?;
+        let status = resp.status();
+        crate::debug_log!(
+            "http",
+            "GET (bytes-capped) {path} -> HTTP {status} ({}ms)",
+            started.elapsed().as_millis()
+        );
+        if !status.is_success() {
+            return Err(self.map_error_status(resp, path, true).await);
+        }
+        let mut out = Vec::new();
+        let mut total: u64 = 0;
+        while let Some(chunk) = resp.chunk().await.map_err(|e| self.map_reqwest_error(e))? {
+            total = total.saturating_add(chunk.len() as u64);
+            if total > cap {
+                return Ok(Err(total));
+            }
+            out.extend_from_slice(&chunk);
+        }
+        Ok(Ok(out))
+    }
+
     /// Performs an authenticated `HEAD` request and returns the HTTP status code.
     pub async fn head(&self, path: &str, query: &[(&str, &str)]) -> Result<u16, SncfrError> {
         let url = self.endpoint_url(path)?;

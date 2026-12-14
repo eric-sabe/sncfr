@@ -390,3 +390,49 @@ async fn ct_kb_38_pull_403_exits_4() {
     );
     assert!(!root.join("KB0001234").exists());
 }
+
+/// CT-KB-05 (integration) & CT-KB-33: Pull downloads attachment, rewrites URL to `assets/`,
+/// and records 403 attachment as `missing: acl` without failing export.
+#[tokio::test]
+async fn ct_kb_05_33_pull_attachments_and_403_resilience() {
+    let server = wiremock::MockServer::start().await;
+    support::kb::mount_kb(&server, support::kb::KbScenario::AttachmentEdgeCases).await;
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("knowledge");
+
+    let out = sncfr_bin()
+        .env("SNCFR_INSTANCE", server.uri())
+        .env("SNCFR_API_KEY", "test-api-key")
+        .env("SNCFR_CONFIG", tmp.path().join("config.toml"))
+        .env("SNCFR_CACHE_DIR", tmp.path().join("cache"))
+        .args(["kb", "--root", root.to_str().unwrap(), "pull", "KB0001234"])
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let md = fs::read_to_string(root.join("KB0001234/article.md")).unwrap();
+    assert!(
+        md.contains("![Network diagram](assets/network-diagram.png)"),
+        "md: {md}"
+    );
+    assert!(root.join("KB0001234/assets/network-diagram.png").exists());
+
+    let state: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(root.join("KB0001234/.snkb-state.json")).unwrap())
+            .unwrap();
+    let atts = state["attachments"].as_array().unwrap();
+    assert_eq!(atts.len(), 2);
+    assert!(
+        atts.iter()
+            .any(|a| a["local"] == "assets/network-diagram.png" && a["missing"].is_null())
+    );
+    assert!(
+        atts.iter()
+            .any(|a| a["local"] == "assets/secret.png" && a["missing"] == "acl")
+    );
+}

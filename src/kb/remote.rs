@@ -449,6 +449,72 @@ pub async fn resolve_article(
     Ok(chosen)
 }
 
+/// One row from `sys_attachment` for a KB article version (KB-ATT-1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteAttachment {
+    pub sys_id: String,
+    pub file_name: String,
+    pub content_type: String,
+    pub size_bytes: u64,
+    pub hash: Option<String>,
+}
+
+/// Lists `sys_attachment` rows for a KB record (`table_name=<class>^table_sys_id=<sys_id>`, KB-ATT-1).
+pub async fn fetch_attachments(
+    client: &ReadOnlyClient,
+    table_name: &str,
+    table_sys_id: &str,
+) -> Result<Vec<RemoteAttachment>, SncfrError> {
+    let safe_table = crate::untrusted::query_value(table_name)?;
+    let safe_id = crate::untrusted::query_value(table_sys_id)?;
+    let query = format!("table_name={safe_table}^table_sys_id={safe_id}");
+    let resp: TableListResponse = client
+        .get_json(
+            "/api/now/table/sys_attachment",
+            &[
+                ("sysparm_query", query.as_str()),
+                (
+                    "sysparm_fields",
+                    "sys_id,file_name,content_type,size_bytes,hash",
+                ),
+                ("sysparm_display_value", "all"),
+                ("sysparm_exclude_reference_link", "true"),
+                ("sysparm_no_count", "true"),
+            ],
+        )
+        .await?;
+    let mut items = Vec::with_capacity(resp.result.len());
+    for row in &resp.result {
+        let sys_id = extract_dv(row, "sys_id")
+            .map(|(v, _)| v)
+            .unwrap_or_default();
+        if sys_id.is_empty() {
+            continue;
+        }
+        let file_name = extract_dv(row, "file_name")
+            .map(|(v, _)| v)
+            .unwrap_or_default();
+        let content_type = extract_dv(row, "content_type")
+            .map(|(v, _)| v)
+            .unwrap_or_else(|| "application/octet-stream".to_string());
+        let size_bytes = extract_dv(row, "size_bytes")
+            .and_then(|(v, _)| v.trim().parse::<u64>().ok())
+            .unwrap_or(0);
+        let hash = extract_dv(row, "hash")
+            .map(|(v, _)| v)
+            .filter(|s| !s.trim().is_empty());
+        items.push(RemoteAttachment {
+            sys_id,
+            file_name,
+            content_type,
+            size_bytes,
+            hash,
+        });
+    }
+    items.sort_by(|a, b| a.sys_id.cmp(&b.sys_id));
+    Ok(items)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

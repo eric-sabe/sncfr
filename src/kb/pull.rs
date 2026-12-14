@@ -6,13 +6,15 @@ use crate::client::ReadOnlyClient;
 use crate::error::{ErrorCode, SncfrError};
 use crate::kb::canonical::canonical_hash;
 use crate::kb::convert::{CONVERTER_VERSION, HtmlToMdOptions, html_to_markdown};
-use crate::kb::fsio::{ArticleDir, validate_kb_number};
+use crate::kb::fsio::{
+    ArticleDir, assign_attachment_names, maybe_append_download_suffix, validate_kb_number,
+};
 use crate::kb::model::{
     AttachmentEntry, LocalHashes, MAX_METADATA_BYTES, Management, ManagementMode, Metadata,
-    ReadRestricted, RemoteState, STATE_SCHEMA_VERSION, ServiceNowIdentity, StateFinding, SyncState,
-    sha256_hex,
+    MissingReason, ReadRestricted, RemoteState, STATE_SCHEMA_VERSION, ServiceNowIdentity,
+    StateFinding, SyncState, sha256_hex,
 };
-use crate::kb::remote::{KbVersionRow, resolve_article};
+use crate::kb::remote::{KbVersionRow, fetch_attachments, resolve_article};
 use crate::kb::validate::map_fsio_error;
 use crate::output::ResolvedOutputFormat;
 use crate::pack::merged::MergedKb;
@@ -77,7 +79,7 @@ pub async fn pull_single_article(
 
 /// Exports an already-resolved [`KbVersionRow`] into `<root>/<number>/`.
 pub async fn pull_resolved_row(
-    _client: &ReadOnlyClient,
+    client: &ReadOnlyClient,
     row: &KbVersionRow,
     opts: &PullOptions,
     kb: &MergedKb,
@@ -272,17 +274,149 @@ pub async fn pull_resolved_row(
         }
     }
 
-    // Convert HTML -> Markdown (empty attachment map in 3.3; 3.4 populates it).
+    // Fetch attachments & build manifest before converting HTML -> Markdown (KB-ATT-1..5).
+    let mut attachments_unreadable: Option<String> = None;
+    let mut attachments: Vec<AttachmentEntry> = Vec::new();
+    let mut attachment_map: BTreeMap<String, String> = BTreeMap::new();
+    let mut staged_assets: Vec<(String, Vec<u8>)> = Vec::new();
+
+    match fetch_attachments(client, &row.class, &row.sys_id).await {
+        Err(SncfrError::AclForbidden { .. }) => {
+            attachments_unreadable = Some("acl".to_string());
+        }
+        Err(SncfrError::NotFound { .. }) => {}
+        Err(e) => return Err(e),
+        Ok(remote_atts) => {
+            let name_pairs: Vec<(String, String)> = remote_atts
+                .iter()
+                .map(|a| (a.sys_id.clone(), a.file_name.clone()))
+                .collect();
+            let assigned = assign_attachment_names(&name_pairs);
+            let raw_body_lower = raw_body.to_ascii_lowercase();
+
+            for att in remote_atts {
+                let base_local = assigned
+                    .get(&att.sys_id)
+                    .cloned()
+                    .unwrap_or_else(|| "attachment".to_string());
+                let (local_name, suffix_warned) =
+                    maybe_append_download_suffix(&base_local, &att.content_type, &kb.upload_types);
+                if suffix_warned {
+                    eprintln!(
+                        "Warning: attachment '{}' ({}) saved as 'assets/{local_name}'",
+                        crate::untrusted::clean(&att.file_name),
+                        crate::untrusted::clean(&att.content_type)
+                    );
+                }
+                let local_rel = format!("assets/{local_name}");
+                let remote_name_opt = if local_name == att.file_name {
+                    None
+                } else {
+                    Some(att.file_name.clone())
+                };
+                let referenced = raw_body_lower.contains(&att.sys_id.to_ascii_lowercase());
+
+                if opts.no_attachments {
+                    attachments.push(AttachmentEntry {
+                        sys_id: att.sys_id,
+                        local: local_rel,
+                        remote_name: remote_name_opt,
+                        content_type: att.content_type,
+                        size: att.size_bytes,
+                        sha256: None,
+                        referenced,
+                        missing: Some(MissingReason::NotDownloaded),
+                    });
+                    continue;
+                }
+
+                if att.size_bytes > kb.max_attachment_bytes {
+                    attachments.push(AttachmentEntry {
+                        sys_id: att.sys_id,
+                        local: local_rel,
+                        remote_name: remote_name_opt,
+                        content_type: att.content_type,
+                        size: att.size_bytes,
+                        sha256: None,
+                        referenced,
+                        missing: Some(MissingReason::TooLarge),
+                    });
+                    continue;
+                }
+
+                let dl_path = format!("/api/now/attachment/{}/file", att.sys_id);
+                match client
+                    .get_bytes_capped(&dl_path, &[], kb.max_attachment_bytes)
+                    .await
+                {
+                    Ok(Ok(bytes)) => {
+                        let hash = sha256_hex(&bytes);
+                        let actual_size = bytes.len() as u64;
+                        attachment_map.insert(att.sys_id.to_ascii_lowercase(), local_rel.clone());
+                        staged_assets.push((local_name, bytes));
+                        attachments.push(AttachmentEntry {
+                            sys_id: att.sys_id,
+                            local: local_rel,
+                            remote_name: remote_name_opt,
+                            content_type: att.content_type,
+                            size: actual_size,
+                            sha256: Some(hash),
+                            referenced,
+                            missing: None,
+                        });
+                    }
+                    Ok(Err(actual_size)) => {
+                        attachments.push(AttachmentEntry {
+                            sys_id: att.sys_id,
+                            local: local_rel,
+                            remote_name: remote_name_opt,
+                            content_type: att.content_type,
+                            size: actual_size,
+                            sha256: None,
+                            referenced,
+                            missing: Some(MissingReason::TooLarge),
+                        });
+                    }
+                    Err(SncfrError::AclForbidden { .. }) => {
+                        attachments.push(AttachmentEntry {
+                            sys_id: att.sys_id,
+                            local: local_rel,
+                            remote_name: remote_name_opt,
+                            content_type: att.content_type,
+                            size: att.size_bytes,
+                            sha256: None,
+                            referenced,
+                            missing: Some(MissingReason::Acl),
+                        });
+                    }
+                    Err(SncfrError::NotFound { .. }) => {
+                        attachments.push(AttachmentEntry {
+                            sys_id: att.sys_id,
+                            local: local_rel,
+                            remote_name: remote_name_opt,
+                            content_type: att.content_type,
+                            size: att.size_bytes,
+                            sha256: None,
+                            referenced,
+                            missing: Some(MissingReason::NotFound),
+                        });
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+    }
+
     let conv = html_to_markdown(
         &raw_body,
         &HtmlToMdOptions {
-            attachment_map: BTreeMap::new(),
+            attachment_map,
             max_body_bytes: kb.max_body_bytes,
         },
     );
     let article_md = conv.output;
     let state_findings: Vec<StateFinding> = conv.findings.iter().map(StateFinding::from).collect();
-    let attachments: Vec<AttachmentEntry> = Vec::new();
+    let attachments_count = attachments.len();
 
     let state = SyncState {
         schema: STATE_SCHEMA_VERSION,
@@ -306,7 +440,7 @@ pub async fn pull_resolved_row(
         },
         findings: state_findings,
         attachments,
-        attachments_unreadable: None,
+        attachments_unreadable,
         unsupported_body: None,
         pending_push: None,
     };
@@ -326,6 +460,11 @@ pub async fn pull_resolved_row(
 
     // Atomic staged write; skip_if_unchanged preserves mtimes on unchanged re-pulls (KB-LOC-5, CT-KB-30).
     let mut stage = article.begin_stage().map_err(map_fsio_error)?;
+    for (asset_name, bytes) in &staged_assets {
+        stage
+            .write_asset(asset_name, bytes)
+            .map_err(map_fsio_error)?;
+    }
     stage
         .write_top_file("original.html", raw_body.as_bytes(), true)
         .map_err(map_fsio_error)?;
@@ -378,7 +517,7 @@ pub async fn pull_resolved_row(
         read_restricted: row.read_restricted,
         first_export,
         findings_count: conv.findings.len(),
-        attachments_count: 0,
+        attachments_count,
     })
 }
 

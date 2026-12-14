@@ -210,6 +210,42 @@ pub async fn mount_kb(server: &MockServer, scenario: KbScenario) {
         .await;
 
     Mock::given(method("GET"))
+        .and(path("/api/now/table/sys_attachment"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(match scenario {
+            KbScenario::AttachmentEdgeCases => json!({
+                "result": [
+                    {
+                        "sys_id": dv(ATT_NET_V2_SYS_ID, ATT_NET_V2_SYS_ID),
+                        "file_name": dv("network-diagram.png", "network-diagram.png"),
+                        "content_type": dv("image/png", "image/png"),
+                        "size_bytes": dv(&SAMPLE_PNG.len().to_string(), &SAMPLE_PNG.len().to_string()),
+                        "hash": dv("", "")
+                    },
+                    {
+                        "sys_id": dv(ATT_FORBIDDEN_SYS_ID, ATT_FORBIDDEN_SYS_ID),
+                        "file_name": dv("secret.png", "secret.png"),
+                        "content_type": dv("image/png", "image/png"),
+                        "size_bytes": dv("100", "100"),
+                        "hash": dv("", "")
+                    }
+                ]
+            }),
+            _ => json!({
+                "result": [
+                    {
+                        "sys_id": dv(ATT_NET_V2_SYS_ID, ATT_NET_V2_SYS_ID),
+                        "file_name": dv("network-diagram.png", "network-diagram.png"),
+                        "content_type": dv("image/png", "image/png"),
+                        "size_bytes": dv(&SAMPLE_PNG.len().to_string(), &SAMPLE_PNG.len().to_string()),
+                        "hash": dv("", "")
+                    }
+                ]
+            }),
+        }))
+        .mount(server)
+        .await;
+
+    Mock::given(method("GET"))
         .and(path(
             "/api/now/attachment/".to_string() + ATT_NET_V2_SYS_ID + "/file",
         ))
