@@ -642,10 +642,10 @@ async fn ct_kb_59_68_51_push_gates_zero_requests() {
     assert_eq!(imp.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&imp.stderr).contains("KB_MODE_IMPORTED"));
 
-    // CT-KB-68: pre-P7 `--write --plan <id>` exits 2 KB_PUSH_WRITE_UNAVAILABLE
-    let unavail = run(&["--write", "--plan", "abc123"]);
-    assert_eq!(unavail.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&unavail.stderr).contains("KB_PUSH_WRITE_UNAVAILABLE"));
+    // CT-KB-68: `--write` without `--plan` exits 2 KB_PLAN_REQUIRED before any request.
+    let no_plan = run(&["--write"]);
+    assert_eq!(no_plan.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&no_plan.stderr).contains("KB_PLAN_REQUIRED"));
 
     // CT-KB-51: `--write --read-only` exits 6
     let ro = run(&["--write", "--read-only"]);

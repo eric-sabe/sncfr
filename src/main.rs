@@ -770,11 +770,12 @@ async fn execute_authenticated_command(
                     show_html: args.show_html,
                 };
                 sncfr::kb::push::execute_kb_push(
-                    &client,
+                    client,
                     &args.target,
                     &root,
                     &opts,
                     &sncfr::pack::active().kb,
+                    write_permit,
                     resolved_output,
                 )
                 .await
