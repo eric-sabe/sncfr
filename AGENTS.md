@@ -30,6 +30,7 @@
   - [`docs/adr/0003-batch-api-ticket-dossier-and-acl-degradation.md`](docs/adr/0003-batch-api-ticket-dossier-and-acl-degradation.md) — Single-roundtrip `/api/now/batch` Ticket Dossier and graceful partial ACL degradation.
   - [`docs/adr/0004-instance-packs.md`](docs/adr/0004-instance-packs.md) — Instance Packs: per-instance facts layered over a bundled `ootb` pack, with strictest-union safety keys.
   - [`docs/adr/0005-kb-markdown-sync.md`](docs/adr/0005-kb-markdown-sync.md) — Knowledge Base Markdown sync: local model, native Rust conversion engine, determinism, and baseline/conflict model.
+  - [`docs/adr/0006-kb-live-api-spike.md`](docs/adr/0006-kb-live-api-spike.md) — Knowledge Base live API spike findings (item S.1: verified read-side schema/HTML shapes and pending Part 2 draft-write checks).
 
 ---
 
