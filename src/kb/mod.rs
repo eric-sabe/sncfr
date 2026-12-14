@@ -2,6 +2,7 @@
 //!
 //! See `docs/specs/kb-markdown-sync.md` and `docs/adr/0005-kb-markdown-sync.md`.
 
+pub mod bulk;
 pub mod canonical;
 pub mod convert;
 pub mod diff;

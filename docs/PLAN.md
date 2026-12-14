@@ -120,7 +120,7 @@ Order: H → P0 → P1 → P2 → P2.5 → P5 → P9/P9.5 → P10. P3 → P4 →
 | P2 | Canonical comparison, `kb validate` | Done |
 | P3 | Pack `[kb]` section, version resolution, `kb pull`, attachments, template and wiki export, push-target resolution | Done |
 | P4 | `kb status`, `kb diff`, conflict detection, `kb refresh` | Done |
-| P5 | Bulk export with resume | Planned |
+| P5 | Bulk export with resume | Done |
 | P6 | `kb push` dry-run, `doctor` KB lines | Planned |
 | P7 | Apply spike findings, `kb push --write` to drafts, attachment upload | Blocked on S.1 |
 | P8 | Skill section, `docs/kb/`, release 0.3.0 | Planned |

@@ -244,12 +244,44 @@ pub struct KbStatusArgs {
 #[command(disable_version_flag = true)]
 pub struct KbPullArgs {
     /// One or more KB article numbers (e.g. `KB0001234`) or 32-hex `sys_id`s
-    #[arg(required = true, num_args = 1..)]
+    #[arg(required_unless_present = "all", num_args = 0..)]
     pub targets: Vec<String>,
 
     /// Explicit version number to export (allowed only with a single article number)
     #[arg(long, value_name = "VERSION")]
     pub version: Option<String>,
+
+    /// Knowledge base `sys_id` or exact title for bulk export (requires `--all`)
+    #[arg(long, value_name = "KB")]
+    pub knowledge_base: Option<String>,
+
+    /// Export all articles matching `--knowledge-base` and filters (KB-BULK-1)
+    #[arg(long)]
+    pub all: bool,
+
+    /// Filter bulk export by category `sys_id`
+    #[arg(long, value_name = "SYS_ID")]
+    pub category: Option<String>,
+
+    /// Filter bulk export by workflow state (default: `published`)
+    #[arg(long, default_value = "published")]
+    pub state: String,
+
+    /// Filter bulk export to articles updated on or after this date (`sys_updated_on`)
+    #[arg(long, value_name = "DATE")]
+    pub since: Option<String>,
+
+    /// Maximum number of articles to export in a bulk run
+    #[arg(long, value_name = "N")]
+    pub limit: Option<usize>,
+
+    /// Resume an interrupted bulk export from `<root>/.snkb-bulk.json`
+    #[arg(long)]
+    pub resume: bool,
+
+    /// Include articles with `read_restricted: true` or `unknown` in bulk export (OQ-KB-10)
+    #[arg(long)]
+    pub include_restricted: bool,
 
     /// Skip downloading attachments (recorded as `missing: not_downloaded`)
     #[arg(long)]
