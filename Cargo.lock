@@ -2657,6 +2657,7 @@ dependencies = [
  "comfy-table",
  "comrak",
  "directories",
+ "ego-tree",
  "futures-util",
  "keyring",
  "libc",

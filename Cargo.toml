@@ -38,6 +38,7 @@ unicode-normalization = "0.1"
 url = { version = "2.5", features = ["serde"] }
 comrak = { version = "0.35", default-features = false }
 ammonia = "4.1"
+ego-tree = "0.10"
 scraper = "0.23"
 
 [target.'cfg(unix)'.dependencies]
