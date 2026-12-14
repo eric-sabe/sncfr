@@ -1,6 +1,6 @@
 # `sncfr` Implementation Plan & Roadmap
 
-- **Status**: Milestones 0–5 delivered (0.1.x); Milestones 6–10 delivered (0.2.0, tag `v0.2.0`); 0.3.0 (KB Markdown sync) in design
+- **Status**: Milestones 0–5 delivered (0.1.x); Milestones 6–10 delivered (0.2.0, tag `v0.2.0`); 0.3.0 (KB Markdown sync) in progress (`0.3.0-dev`)
 - **Last Updated**: 2026-12-14
 - **Governing Spec**: [`docs/SPEC.md`](SPEC.md)
 - **GitHub Repository**: [`eric-sabe/sncfr`](https://github.com/eric-sabe/sncfr)
@@ -106,21 +106,21 @@ Order: H → P0 → P1 → P2 → P2.5 → P5 → P9/P9.5 → P10. P3 → P4 →
 
 **Tracking:** 48 issues, [#20](https://github.com/eric-sabe/sncfr/issues/20)–[#67](https://github.com/eric-sabe/sncfr/issues/67), on [Project #40](https://github.com/users/eric-sabe/projects/40). Milestones: [Hotfix 0.1.6](https://github.com/eric-sabe/sncfr/milestone/6) ([#20](https://github.com/eric-sabe/sncfr/issues/20)) · [M6](https://github.com/eric-sabe/sncfr/milestone/7) · [M7](https://github.com/eric-sabe/sncfr/milestone/8) · [M8](https://github.com/eric-sabe/sncfr/milestone/9) · [M9](https://github.com/eric-sabe/sncfr/milestone/10) · [M10](https://github.com/eric-sabe/sncfr/milestone/11). The spec's item table links each item to its issue.
 
-## Release 0.3.0: Knowledge Base Markdown Sync (Milestones 11–13, planned)
+## Release 0.3.0: Knowledge Base Markdown Sync (Milestones 11–13, in progress)
 
 - Design spec (Tier L): [`docs/specs/kb-markdown-sync.md`](specs/kb-markdown-sync.md). It adds the `sncfr kb` namespace: export knowledge articles to Markdown directories, convert HTML and Markdown offline, validate round-trip fidelity, diff and detect conflicts, bulk export, and push a revision to a draft article version through the write gate.
 - Status: the operator accepted every open-question decision (OQ-KB-1 to OQ-KB-10) on 2026-12-14. Tracking: 27 issues, [#84](https://github.com/eric-sabe/sncfr/issues/84) to [#110](https://github.com/eric-sabe/sncfr/issues/110), on [Project #40](https://github.com/users/eric-sabe/projects/40); milestones [M11](https://github.com/eric-sabe/sncfr/milestone/12) (P0 to P3), [M12](https://github.com/eric-sabe/sncfr/milestone/13) (P4, P5), [M13](https://github.com/eric-sabe/sncfr/milestone/14) (S, P6 to P8). The spec's item table links each item to its issue.
 - Gate: live `kb push --write` (phase P7) waits for item S.1, a spike that verifies the knowledge revision workflow on a developer instance and records it in ADR-0006.
 
-| Phase | Scope |
-|---|---|
-| P0 | SPEC/PLAN stubs, ADR-0005 (sync model, conversion engine), ADR-0002 amendment |
-| S | Live API spike on a developer instance, ADR-0006 (gates P7) |
-| P1 | HTML to Markdown, Markdown to HTML, editor-profile sanitizer, `kb convert` |
-| P2 | Canonical comparison, `kb validate` |
-| P3 | Pack `[kb]` section, version resolution, `kb pull`, attachments, template and wiki export, push-target resolution |
-| P4 | `kb status`, `kb diff`, conflict detection, `kb refresh` |
-| P5 | Bulk export with resume |
-| P6 | `kb push` dry-run, `doctor` KB lines |
-| P7 | Apply spike findings, `kb push --write` to drafts, attachment upload |
-| P8 | Skill section, `docs/kb/`, release 0.3.0 |
+| Phase | Scope | Status |
+|---|---|---|
+| P0 | SPEC/PLAN stubs, ADR-0005 (sync model, conversion engine), ADR-0002 amendment | In progress |
+| S | Live API spike on a developer instance, ADR-0006 (gates P7) | Planned |
+| P1 | HTML to Markdown, Markdown to HTML, editor-profile sanitizer, `kb convert` | Planned |
+| P2 | Canonical comparison, `kb validate` | Planned |
+| P3 | Pack `[kb]` section, version resolution, `kb pull`, attachments, template and wiki export, push-target resolution | Planned |
+| P4 | `kb status`, `kb diff`, conflict detection, `kb refresh` | Planned |
+| P5 | Bulk export with resume | Planned |
+| P6 | `kb push` dry-run, `doctor` KB lines | Planned |
+| P7 | Apply spike findings, `kb push --write` to drafts, attachment upload | Blocked on S.1 |
+| P8 | Skill section, `docs/kb/`, release 0.3.0 | Planned |

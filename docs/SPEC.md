@@ -212,6 +212,14 @@ Commands that accept a `<TICKET>` identifier accept any ticket number, with one 
   Each entry carries a `# observed:` comment citing its evidence, and each choice set is marked in-use only. The draft's first line warns that it contains instance metadata. It holds no sys_ids, user names, emails, display names, record values, response text, or full group names. Group names are read in memory and only suffix strings are kept. `--no-samples` reads no record rows: it skips the doctor probes, step 2's `task` sample, and steps 4 and 5, so prefixes come from `sys_number` only. It ends by printing the path and five next steps (review, `pack validate`, `pack show`, set `pack =` in the profile, then set `status = "active"`). `pack validate` locations never point into comment lines.
 - **`sncfr pack validate <path>`** — Strictly parses and semantically validates one pack file (§7.3). It reports every problem as `<file>:<line>:<col>: <key>: <message>` and exits `2` (`PACK_INVALID`) on errors; warnings (draft status, complete-choice-set notices) still exit `0`. It runs without authentication, even when the profile's own pack is broken.
 - **`sncfr pack show [--toml]`** — Prints the merged pack (`ootb` ⊕ profile pack ⊕ `--pack`): a summary with per-entry origin (`ootb`/`profile`/`override`), safety keys, and hash; `--json`/`-o yaml` for the full structure; `--toml` for a re-loadable single pack file.
+- **`sncfr kb <pull|convert|validate|diff|status|refresh|push>`** *(0.3.0, design spec: [`docs/specs/kb-markdown-sync.md`](specs/kb-markdown-sync.md))* — Read-only-by-default Knowledge Base Markdown synchronization:
+  - `pull <number|sys_id>...` / `pull --knowledge-base <sys_id|title> --all` — Export one article version or a filtered knowledge base to local article directories (§7.4), preserving `original.html` and recording `.snkb-state.json`.
+  - `convert <path> --to markdown|html [--out <file>]` — Offline HTML $\leftrightarrow$ GFM conversion with editor-profile sanitization and structured fidelity findings.
+  - `validate <number|dir>...` — Offline round-trip and local fidelity validation against the canonical HTML tree.
+  - `diff <number|dir>... | --all [--offline]` — Five-category change comparison (local editorial, remote editorial, metadata, attachments, conversion-only).
+  - `status <number|dir>... | --all` — Report management mode, baseline/remote versions, push target, freshness, converter drift, and missing assets.
+  - `refresh <number|dir> [--mark-merged]` — Fetch remote changes into `.snkb-remote/` without touching `article.md`, or advance the baseline from a fresh read after manual merge.
+  - `push <number|dir> [--write --plan <sha256>] [--accept-loss <id,...>] [--show-html]` — Dry-run preview by default; targets only a single editable draft version (never a published article in place). Live `--write` is gated on the S.1 API spike (ADR-0006, P7).
 
 ---
 
@@ -239,13 +247,16 @@ Every Table API read (direct and inside batch sub-requests) sends `sysparm_no_co
 | `2` | `INVALID_ARGS` / `VALIDATION_ERROR` / `INVALID_QUERY_VALUE` / `PACK_INVALID` | CLI flag error, invalid choice value, or unresolved user/group reference (includes valid choices in error output). `INVALID_QUERY_VALUE`: a value would add, remove, or reorder encoded-query terms (`^`, line breaks, `javascript:`, or `,` inside an `IN` list); request paths are also restricted to plain table names on the instance origin. `PACK_INVALID`: an Instance Pack failed to parse or validate (§7.3). |
 | `3` | `AUTH_EXPIRED` / `AUTH_REQUIRED` | Session missing or expired. Remediation: run `sncfr auth login`. |
 | `4` | `ACL_FORBIDDEN` | Authenticated user lacks ServiceNow permissions for the target resource. |
-| `5` | `NOT_FOUND` | Ticket number or record `sys_id` does not exist (or is hidden by query business rules/ACLs). |
+| `5` | `NOT_FOUND` / `NO_EDITABLE_VERSION` | `NOT_FOUND`: ticket number or record `sys_id` does not exist (or is hidden by query business rules/ACLs). `NO_EDITABLE_VERSION`: the KB article exists, but has no version in an editable workflow state (lists versions and states; nothing was written). |
 | `6` | `READ_ONLY_LOCKED` | `--write` was attempted while `SNCFR_READ_ONLY=1` or profile `read_only = true` is active. |
-| `7` | `NETWORK_OR_INSTANCE_ERROR` | TLS, timeout, rate-limit (`429`), or instance `5xx` error. **Rate limits (SAFE-9)**: on `429`, `Retry-After` (seconds or HTTP-date) is honored, clamped to 60 s per wait and 120 s per request. Reads retry up to 3 times, a PATCH retries once and only on the instance's own JSON 429, and a POST (`create`, catalog order, attachment) is never retried. The envelope then carries `retry_after_secs`. An optional pack `limits.max_requests_per_minute` rate-limits the process. **`WRITE_OUTCOME_UNKNOWN`** (also exit 7): a write timed out or the connection reset after sending, so it may or may not have landed. Run `sncfr show` before any retry, and never re-run a create or order. |
+| `7` | `NETWORK_OR_INSTANCE_ERROR` | TLS, timeout, rate-limit (`429`), or instance `5xx` error. **Rate limits (SAFE-9)**: on `429`, `Retry-After` (seconds or HTTP-date) is honored, clamped to 60 s per wait and 120 s per request. Reads retry up to 3 times, a PATCH retries once and only on the instance's own JSON 429, and a POST (`create`, catalog order, attachment) is never retried. The envelope then carries `retry_after_secs`. An optional pack `limits.max_requests_per_minute` rate-limits the process. **`WRITE_OUTCOME_UNKNOWN`** (also exit 7): a write timed out or the connection reset after sending, so it may or may not have landed. Run `sncfr show` (or `sncfr kb status <number>` for KB pushes) before any retry, and never re-run a create or order. |
 | `8` | `UNVERIFIABLE` | One or more values could not be confirmed against an active pack or instance metadata (§4.2). **Nothing was written.** The preview still prints to stdout; the error envelope lists `unverifiable_fields[{field, input, would_send, reason, candidates, suggested}]`. Agents: show the user `would_send` and candidates, prefer re-running with a candidate value, and use `--allow-unverified <fields>` only when the user explicitly confirms the literal value. |
 | `2` | `RECIPE_STEP_EMPTY` | A recipe step that a later step depends on returned no row (WF-2, NA-10). |
-| `9` | `WRITE_NOT_APPLIED` | The instance accepted the write but returned some fields with a different value than sent (unknown field, field-level write ACL, business rule). The record **was** partly updated; `not_applied[{field, sent, returned}]`. Do not retry; report to the user. Fields absent from the response are listed as `unconfirmed` and do not change the exit code. |
+| `9` | `WRITE_NOT_APPLIED` | The instance accepted the write but returned some fields with a different value than sent (unknown field, field-level write ACL, business rule). The record **was** partly updated; `not_applied[{field, sent, returned}]`. Do not retry; report to the user. Fields absent from the response are listed as `unconfirmed` and do not change the exit code — except for `kb push`, where an unconfirmed body or a `concurrent_write` (`sys_mod_count` mismatch) exits `9` and does not advance the baseline (ADR-0002). |
 | `2` | `PACK_NOT_FOR_INSTANCE` | `--write` against an instance the merged Instance Pack does not list in `instances` (reads print a warning). |
+| `10` | `SYNC_CONFLICT` | A remote KB record changed since the recorded baseline, a `kb pull` would replace a different record, or `--plan` no longer matches. **Nothing was written.** Run `sncfr kb refresh`, merge into `article.md`, and run `sncfr kb refresh --mark-merged` on the author's instruction. |
+| `11` | `FIDELITY_LOSS` | A KB HTML $\leftrightarrow$ Markdown conversion or validation found an error-severity finding not named in `--accept-loss` (or an over-limit input in `convert`/`validate`). **Nothing was written.** Fix `article.md` for `local` findings, or ask the author before accepting `roundtrip`/`sanitizer` findings with `--accept-loss`. |
+| `2` | `KB_*` | Structured KB input/state/safety errors (zero mutating requests): `KB_UNSUPPORTED_BODY`, `KB_MODE_IMPORTED`, `KB_AMBIGUOUS_VERSION`, `KB_IDENTITY_MISMATCH`, `KB_BASELINE_TAMPERED`, `KB_INCONSISTENT`, `KB_REQUIRED_FIELD_MISSING`, `KB_REFRESH_STALE`, `KB_ACCEPT_LOSS_INVALID`, `KB_UNSAFE_PATH`, `KB_UPLOAD_REFUSED`, `KB_FIELD_DENIED`, `KB_TEMPLATE_UNMAPPED`, `KB_TEMPLATE_MARKERS`, `KB_PLAN_REQUIRED`, `KB_PUSH_WRITE_UNAVAILABLE`, `KB_LOCKED`, `KB_INPUT_TOO_LARGE`. |
 
 ---
 
@@ -264,6 +275,7 @@ pack = "packs/mycompany.pack.toml" # Optional Instance Pack (§7.3); relative to
 pack_locked = false # Set to true to reject --pack / SNCFR_PACK overrides
 agent_marker = "auto" # "always" applies the pack's agent write marker even interactively (SAFE-8)
 skill_overlay = "skills/mycompany.overlay.md" # Optional SKILL.md overlay (SKILL-1)
+kb_root = "knowledge" # Optional default root directory for `sncfr kb` commands (§7.4); overridden by SNCFR_KB_ROOT / --root
 
 [profiles.prod.views]
 my-active = { table = "task", query = "assigned_toDYNAMIC90d1921e5f510100a9ad2572f2b477fe^active=true" }
@@ -289,3 +301,15 @@ An Instance Pack is a TOML file of per-instance facts. Full schema and semantics
 - **Strict parsing**: unknown keys at any depth, a wrong type, or an unsupported `schema_version` major fail with `PACK_INVALID` (exit `2`), reported as `<file>:<line>:<col>: <message>`.
 - **Load order**: the pack loads before the credential store is chosen on every command.
 - **Identity**: the merged pack has a SHA-256 hash (`sha256:<12 hex>` in human output).
+
+### 7.4 Knowledge Base Article Directory Layout (ADR-0005)
+
+`sncfr kb` stores each exported article under `<root>/<number>/`, where `<root>` resolves from `--root`, else `SNCFR_KB_ROOT`, else profile `kb_root`, else `./knowledge`.
+
+- `article.md` — Editable GitHub-Flavored Markdown body (omitted for unsupported wiki/Markdown-type articles).
+- `metadata.yaml` — `servicenow` identity block (read-only), `title`, pack-mapped `fields`, `read_restricted`, and local-only `management` block (`mode: imported | managed | git-managed`).
+- `original.html` (or `original.wiki` / `original-body.txt`) — Exact remote body as exported.
+- `assets/` — Downloaded attachments with sanitized, collision-free file names (omitted when none exist or `--no-attachments`).
+- `.snkb-state.json` — Deterministic sync baseline (remote identity, `sys_mod_count`, raw/canonical/local SHA-256 hashes, findings, attachment manifest, `pending_push`); contains no article text or credentials.
+- Transient files (recommended for `.gitignore`): `.snkb-remote/` (created by `kb refresh`), `.snkb.lock` (advisory lock), and `<root>/.snkb-bulk.json` (bulk export resume state).
+- On Unix, article directories are created with mode `0700` and files with mode `0600`. Every read and write inside an article directory is handle-relative with no-follow at every path component.
