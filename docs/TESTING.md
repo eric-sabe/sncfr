@@ -262,6 +262,56 @@ sncfr skill install --path .agents/skills/sncfr/SKILL.md --overlay ./my-org.over
 
 ---
 
+## Phase 6: Knowledge Base Markdown Sync (`sncfr kb`, 0.3.0)
+
+### 6.1 Read-Only Export, Validate, Status, Diff, & Bulk (Zero Writes)
+```bash
+# 1. Verify KB capabilities in doctor
+sncfr doctor --json
+
+# 2. Export a single KB article into a temporary root
+sncfr kb --root /tmp/sncfr-kb-smoke pull <KB_NUMBER>
+
+# 3. Validate offline round-trip fidelity
+sncfr kb --root /tmp/sncfr-kb-smoke validate <KB_NUMBER>
+
+# 4. Inspect version inventory, freshness, and 5-category diff
+sncfr kb --root /tmp/sncfr-kb-smoke status <KB_NUMBER>
+sncfr kb --root /tmp/sncfr-kb-smoke diff <KB_NUMBER>
+sncfr kb --root /tmp/sncfr-kb-smoke diff --offline <KB_NUMBER>
+
+# 5. Bulk export (capped with --limit 5; skips restricted articles by default)
+sncfr kb --root /tmp/sncfr-kb-smoke pull --knowledge-base "<KB_TITLE>" --all --limit 5
+```
+- **What to verify**:
+  - `metadata.yaml` records the human version number (`"2.0"`, not a 32-hex `kb_version` `sys_id`) and `read_restricted` (`true`, `false`, or `unknown` when `kb_uc_*_mtom` is `403`).
+  - Re-running `kb pull <KB_NUMBER>` is byte-identical and preserves mtimes (`KB-LOC-5`).
+  - `kb diff --offline` sends zero network requests.
+
+### 6.2 Draft Push Dry-Run & Throwaway Draft `--write --plan`
+> [!CAUTION]
+> Only run `--write` against a throwaway Draft article (`workflow_state=draft`) you created or checked out for testing. `sncfr` never edits published articles or submits drafts for review.
+
+```bash
+# 1. Pull the throwaway draft (or its published twin after Checkout in ServiceNow UI)
+sncfr kb --root /tmp/sncfr-kb-smoke pull <THROWAWAY_KB>
+
+# 2. Switch mode to managed in metadata.yaml and make a small edit to article.md
+sed -i.bak 's/mode: imported/mode: managed/' /tmp/sncfr-kb-smoke/<THROWAWAY_KB>/metadata.yaml
+printf '\nSmoke test paragraph.\n' >> /tmp/sncfr-kb-smoke/<THROWAWAY_KB>/article.md
+
+# 3. Preview push (read-only) and copy the `plan: <sha256>` hash
+sncfr kb --root /tmp/sncfr-kb-smoke push <THROWAWAY_KB>
+
+# 4. Commit to the draft with --write --plan <sha256>
+sncfr kb --root /tmp/sncfr-kb-smoke push <THROWAWAY_KB> --write --plan <PLAN_HASH>
+
+# 5. Confirm status shows baseline advanced to the draft and local/remote unchanged
+sncfr kb --root /tmp/sncfr-kb-smoke status <THROWAWAY_KB>
+```
+
+---
+
 ## Phase 6: Brownfield Smoke Test (0.2.0)
 
 Run these against a real, customized instance (custom prefixes, renumbered choices, restrictive ACLs). Nothing in this phase writes to the instance, except the last step, which needs `--write` and a test ticket.

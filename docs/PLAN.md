@@ -106,7 +106,7 @@ Order: H → P0 → P1 → P2 → P2.5 → P5 → P9/P9.5 → P10. P3 → P4 →
 
 **Tracking:** 48 issues, [#20](https://github.com/eric-sabe/sncfr/issues/20)–[#67](https://github.com/eric-sabe/sncfr/issues/67), on [Project #40](https://github.com/users/eric-sabe/projects/40). Milestones: [Hotfix 0.1.6](https://github.com/eric-sabe/sncfr/milestone/6) ([#20](https://github.com/eric-sabe/sncfr/issues/20)) · [M6](https://github.com/eric-sabe/sncfr/milestone/7) · [M7](https://github.com/eric-sabe/sncfr/milestone/8) · [M8](https://github.com/eric-sabe/sncfr/milestone/9) · [M9](https://github.com/eric-sabe/sncfr/milestone/10) · [M10](https://github.com/eric-sabe/sncfr/milestone/11). The spec's item table links each item to its issue.
 
-## Release 0.3.0: Knowledge Base Markdown Sync (Milestones 11–13, in progress)
+## Release 0.3.0: Knowledge Base Markdown Sync (Milestones 11–13, shipped)
 
 - Design spec (Tier L): [`docs/specs/kb-markdown-sync.md`](specs/kb-markdown-sync.md). It adds the `sncfr kb` namespace: export knowledge articles to Markdown directories, convert HTML and Markdown offline, validate round-trip fidelity, diff and detect conflicts, bulk export, and push a revision to a draft article version through the write gate.
 - Status: the operator accepted every open-question decision (OQ-KB-1 to OQ-KB-10) on 2026-12-14. Tracking: 27 issues, [#84](https://github.com/eric-sabe/sncfr/issues/84) to [#110](https://github.com/eric-sabe/sncfr/issues/110), on [Project #40](https://github.com/users/eric-sabe/projects/40); milestones [M11](https://github.com/eric-sabe/sncfr/milestone/12) (P0 to P3), [M12](https://github.com/eric-sabe/sncfr/milestone/13) (P4, P5), [M13](https://github.com/eric-sabe/sncfr/milestone/14) (S, P6 to P8). The spec's item table links each item to its issue.
@@ -123,4 +123,4 @@ Order: H → P0 → P1 → P2 → P2.5 → P5 → P9/P9.5 → P10. P3 → P4 →
 | P5 | Bulk export with resume | Done |
 | P6 | `kb push` dry-run, `doctor` KB lines | Done |
 | P7 | Apply spike findings, `kb push --write` to drafts, attachment upload | Done |
-| P8 | Skill section, `docs/kb/`, release 0.3.0 | Planned |
+| P8 | Skill section, `docs/kb/`, release 0.3.0 | Done |

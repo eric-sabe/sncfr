@@ -219,7 +219,7 @@ Commands that accept a `<TICKET>` identifier accept any ticket number, with one 
   - `diff <number|dir>... | --all [--offline]` — Five-category change comparison (local editorial, remote editorial, metadata, attachments, conversion-only).
   - `status <number|dir>... | --all` — Report management mode, baseline/remote versions, push target, freshness, converter drift, and missing assets.
   - `refresh <number|dir> [--mark-merged]` — Fetch remote changes into `.snkb-remote/` without touching `article.md`, or advance the baseline from a fresh read after manual merge.
-  - `push <number|dir> [--write --plan <sha256>] [--accept-loss <id,...>] [--show-html]` — Dry-run preview by default; targets only a single editable draft version (never a published article in place). Live `--write` is gated on the S.1 API spike (ADR-0006, P7).
+  - `push <number|dir> [--write --plan <sha256>] [--accept-loss <id,...>] [--show-html]` — Dry-run preview by default; targets only a single editable Draft version (checkout happens in the ServiceNow UI per ADR-0006 `F-9`; never edits a published article in place or submits for review). Live `--write` requires `--plan <sha256>` from the preview, uploads new/changed sniffed raster image attachments (`POST /api/now/attachment/file`, accounting for ADR-0006 `F-23`), sends the sanitized body through `VerifiedMutation::kb_draft_patch` (`SanitizedBody`), and verifies the returned canonical body hash and `sys_mod_count` (`KB-PUSH-8`, `KB-PUSH-9`).
 
 ---
 

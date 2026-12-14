@@ -1058,4 +1058,4 @@ Created 2026-12-14 after the operator approved the item table: 27 issues, [#84](
 
 ## Outcome
 
-Not yet shipped.
+Shipped in `0.3.0` (P0–P8 + S.1 Parts 1 & 2, ADR-0005, ADR-0006).
