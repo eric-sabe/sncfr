@@ -29,6 +29,7 @@
   - [`docs/adr/0002-read-only-default-validated-dry-run.md`](docs/adr/0002-read-only-default-validated-dry-run.md) — Compile-time Read-Only safety gate & Validated Dry-Run Previews.
   - [`docs/adr/0003-batch-api-ticket-dossier-and-acl-degradation.md`](docs/adr/0003-batch-api-ticket-dossier-and-acl-degradation.md) — Single-roundtrip `/api/now/batch` Ticket Dossier and graceful partial ACL degradation.
   - [`docs/adr/0004-instance-packs.md`](docs/adr/0004-instance-packs.md) — Instance Packs: per-instance facts layered over a bundled `ootb` pack, with strictest-union safety keys.
+  - [`docs/adr/0005-kb-markdown-sync.md`](docs/adr/0005-kb-markdown-sync.md) — Knowledge Base Markdown sync: local model, native Rust conversion engine, determinism, and baseline/conflict model.
 
 ---
 
