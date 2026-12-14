@@ -64,7 +64,8 @@ jobs:
           persist-credentials: false
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
-          arguments: check advisories licenses
+          command: check
+          command-arguments: advisories licenses
 
   leakcheck:
     name: Leak & Hostname Scan

@@ -54,10 +54,8 @@ pub fn extract_attachment_sys_id(raw_url: &str) -> Option<String> {
         .or_else(|| trimmed.strip_prefix("HTTPS://"))
         .or_else(|| trimmed.strip_prefix("HTTP://"))
     {
-        match rest.find('/') {
-            Some(idx) => &rest[idx..],
-            None => return None,
-        }
+        let idx = rest.find('/')?;
+        &rest[idx..]
     } else {
         trimmed
     };

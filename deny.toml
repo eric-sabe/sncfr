@@ -6,7 +6,11 @@ all-features = true
 
 [advisories]
 version = 2
-ignore = []
+ignore = [
+    # serde_yaml 0.9 is archived upstream; pre-parse size/alias/tag guards are enforced in
+    # src/kb/model.rs and replacement is tracked post-0.3.0 (ADR-0005).
+    "RUSTSEC-2024-0320",
+]
 
 [licenses]
 version = 2
