@@ -14,10 +14,10 @@ use crate::kb::convert::{
     markdown_to_html,
 };
 use crate::kb::diff::unified_line_diff;
-use crate::kb::fsio::{ArticleDir, validate_asset_rel_path};
+use crate::kb::fsio::{ArticleDir, sanitize_attachment_name, validate_asset_rel_path};
 use crate::kb::model::{
-    Finding, FindingOrigin, FindingSeverity, LocalHashes, MAX_METADATA_BYTES, ManagementMode,
-    Metadata, PendingPush, RemoteState, SyncState, sha256_hex,
+    AttachmentEntry, Finding, FindingOrigin, FindingSeverity, LocalHashes, MAX_METADATA_BYTES,
+    ManagementMode, Metadata, PendingPush, RemoteState, SyncState, sha256_hex,
 };
 use crate::kb::pull::parse_template_sections;
 use crate::kb::refresh::check_remote_conflicts;
@@ -47,6 +47,8 @@ pub struct PlannedAttachment {
     pub action: String, // "upload" | "keep"
     pub size: u64,
     pub sha256: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub placeholder: Option<String>,
 }
@@ -396,11 +398,12 @@ async fn plan_kb_push_locked(
     let mut planned_attachments = Vec::new();
     let mut existing_assets = BTreeSet::new();
     let mut pending_idx = 0usize;
+    let mut upload_count = 0usize;
     for rel in &referenced_assets {
         let name = validate_asset_rel_path(rel).map_err(map_fsio_error)?;
         match article.read_asset(rel, kb.max_attachment_bytes) {
             Ok(bytes) => {
-                existing_assets.insert(name);
+                existing_assets.insert(name.clone());
                 let hash = sha256_hex(&bytes);
                 let size = bytes.len() as u64;
                 if let Some(m) = manifest_by_local.get(rel)
@@ -411,9 +414,25 @@ async fn plan_kb_push_locked(
                         action: "keep".to_string(),
                         size,
                         sha256: hash,
+                        content_type: Some(m.content_type.clone()),
                         placeholder: None,
                     });
                 } else {
+                    upload_count += 1;
+                    if upload_count > kb.max_uploads_per_push {
+                        return Err(SncfrError::KbError {
+                            code: ErrorCode::KbUploadRefused,
+                            message: format!(
+                                "Push would upload {upload_count} attachments, exceeding kb.max_uploads_per_push ({}).",
+                                kb.max_uploads_per_push
+                            ),
+                            remediation: Some(
+                                "Reduce the number of new attachments per push or adjust kb.max_uploads_per_push."
+                                    .to_string(),
+                            ),
+                        });
+                    }
+                    let ct = sniff_and_validate_upload(&name, &bytes, &kb.upload_types)?;
                     pending_idx += 1;
                     let ph = format!("sncfr-pending-attachment:{pending_idx}");
                     local_to_url.insert(rel.clone(), ph.clone());
@@ -422,6 +441,7 @@ async fn plan_kb_push_locked(
                         action: "upload".to_string(),
                         size,
                         sha256: hash,
+                        content_type: Some(ct.to_string()),
                         placeholder: Some(ph),
                     });
                 }
@@ -926,9 +946,105 @@ pub async fn execute_kb_push(
         &[],
     )?;
 
-    // KB-PUSH-8 step 9b: Upload new attachments (populated in item 7.2).
-    let uploaded: Vec<UploadedAttachment> = Vec::new();
-    let final_bodies = plan.sanitized_bodies.clone();
+    // KB-PUSH-8 step 9b: Upload new attachments (KB-ATT-6, KB-PUSH-14, ADR-0006 F-20/F-23).
+    let mut uploaded: Vec<UploadedAttachment> = Vec::new();
+    let mut updated_local_to_url = plan.local_to_url.clone();
+    for att in &plan.attachments {
+        if att.action != "upload" {
+            continue;
+        }
+        let rel_name = validate_asset_rel_path(&att.local).map_err(map_fsio_error)?;
+        let bytes = article
+            .read_asset(&att.local, kb.max_attachment_bytes)
+            .map_err(map_fsio_error)?;
+        let actual_sha = sha256_hex(&bytes);
+        if actual_sha != att.sha256 {
+            return Err(SncfrError::KbError {
+                code: ErrorCode::SyncConflict,
+                message: format!(
+                    "Local asset `{}` changed during push (expected sha256 {}, got {}).{}",
+                    att.local,
+                    att.sha256,
+                    actual_sha,
+                    format_uploaded_cleanup_note(&uploaded)
+                ),
+                remediation: Some(format!("Re-run `sncfr kb push {}`.", plan.number)),
+            });
+        }
+        let ct = sniff_and_validate_upload(&rel_name, &bytes, &kb.upload_types)?;
+        let file_name = sanitize_attachment_name(&rel_name);
+        let upload_mut = VerifiedMutation::attachment(
+            &plan.target_table,
+            &plan.target_sys_id,
+            &file_name,
+            ct,
+            bytes,
+        )?;
+        let mut auth = mut_client.authorize(vec![upload_mut], &AllowList::default())?;
+        let upload_outcome = mut_client
+            .send(auth.remove(0))
+            .await
+            .map_err(|e| attach_uploaded_context(e, &uploaded, &plan.number))?;
+        let res_obj = upload_outcome
+            .response
+            .get("result")
+            .unwrap_or(&upload_outcome.response);
+        let new_sys_id = extract_field_value(res_obj, "sys_id")
+            .filter(|id| crate::untrusted::is_sys_id(id))
+            .ok_or_else(|| SncfrError::NetworkOrInstance {
+                message: format!(
+                    "Attachment upload for `{file_name}` returned no valid sys_id.{}",
+                    format_uploaded_cleanup_note(&uploaded)
+                ),
+                status: None,
+                remediation: Some(format!(
+                    "Run `sncfr kb status {}` before any retry.",
+                    plan.number
+                )),
+            })?;
+        updated_local_to_url.insert(
+            att.local.clone(),
+            format!("/sys_attachment.do?sys_id={new_sys_id}"),
+        );
+        uploaded.push(UploadedAttachment {
+            sys_id: new_sys_id,
+            file_name,
+            local: att.local.clone(),
+            content_type: ct.to_string(),
+            size: att.size,
+            sha256: att.sha256.clone(),
+        });
+    }
+
+    // Re-convert & re-sanitize bodies with real `/sys_attachment.do?sys_id=<id>` URLs when uploads occurred.
+    let final_bodies = if uploaded.is_empty() {
+        plan.sanitized_bodies.clone()
+    } else {
+        let md_opts = MdToHtmlOptions {
+            attachment_local_to_url: updated_local_to_url,
+            existing_assets: plan.existing_assets.clone(),
+            profile: kb.to_editor_profile(),
+            max_body_bytes: kb.max_body_bytes,
+        };
+        let mut rebuilt = BTreeMap::new();
+        if plan.target_table.starts_with("kb_template_") {
+            let tmpl = kb
+                .templates
+                .get(&plan.target_table)
+                .expect("checked in planner");
+            let sections = parse_template_sections(&article_md, &tmpl.fields)?;
+            for field in &tmpl.fields {
+                let section_md = sections.get(field).map(String::as_str).unwrap_or("");
+                rebuilt.insert(field.clone(), markdown_to_html(section_md, &md_opts));
+            }
+        } else {
+            rebuilt.insert(
+                kb.body_field.html.clone(),
+                markdown_to_html(&article_md, &md_opts),
+            );
+        }
+        rebuilt
+    };
 
     // KB-PUSH-8 step 9c: Re-read target immediately before PATCH (zero other awaited I/O before PATCH).
     let pre_patch = fetch_record_by_sys_id(
@@ -1146,6 +1262,28 @@ pub async fn execute_kb_push(
         article_sha256: Some(sha256_hex(article_md.as_bytes())),
         metadata_sha256: meta_hash,
     };
+    if !uploaded.is_empty() {
+        for u in &uploaded {
+            state.attachments.retain(|a| a.local != u.local);
+            let local_name = u.local.strip_prefix("assets/").unwrap_or(&u.local);
+            let remote_name = if u.file_name == local_name {
+                None
+            } else {
+                Some(u.file_name.clone())
+            };
+            state.attachments.push(AttachmentEntry {
+                sys_id: u.sys_id.clone(),
+                remote_name,
+                local: u.local.clone(),
+                content_type: u.content_type.clone(),
+                size: u.size,
+                sha256: Some(u.sha256.clone()),
+                referenced: true,
+                missing: None,
+            });
+        }
+        state.attachments.sort_by(|a, b| a.local.cmp(&b.local));
+    }
     state.pending_push = None;
 
     let state_json = state
@@ -1184,6 +1322,87 @@ pub async fn execute_kb_push(
         uploaded_attachments: uploaded,
     };
     Ok(format_push_write(&write_res, fmt))
+}
+
+/// Sniffs magic bytes and validates extension + pack allowlist for attachment uploads (KB-ATT-6, NA-KB-20).
+///
+/// SVG, HTML, XHTML, XML, JavaScript, and `text/*` are unconditionally refused regardless of pack config.
+pub fn sniff_and_validate_upload(
+    file_name: &str,
+    bytes: &[u8],
+    pack_upload_types: &[String],
+) -> Result<&'static str, SncfrError> {
+    let ext = Path::new(file_name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    // Unconditional denylist (KB-ATT-6, NA-KB-20).
+    if matches!(
+        ext.as_str(),
+        "svg" | "html" | "htm" | "xhtml" | "xml" | "js" | "mjs" | "cjs" | "txt" | "css"
+    ) {
+        return Err(SncfrError::KbError {
+            code: ErrorCode::KbUploadRefused,
+            message: format!(
+                "Attachment upload refused: `{file_name}` has disallowed extension `.{ext}`."
+            ),
+            remediation: Some(
+                "Only raster image attachments (PNG, JPEG, GIF, WebP) may be uploaded.".to_string(),
+            ),
+        });
+    }
+
+    let (sniffed, allowed_exts): (&'static str, &[&str]) = if bytes
+        .starts_with(b"\x89PNG\r\n\x1a\n")
+    {
+        ("image/png", &["png"])
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        ("image/jpeg", &["jpg", "jpeg"])
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        ("image/gif", &["gif"])
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        ("image/webp", &["webp"])
+    } else {
+        return Err(SncfrError::KbError {
+            code: ErrorCode::KbUploadRefused,
+            message: format!(
+                "Attachment upload refused: `{file_name}` content does not match a permitted image format (PNG, JPEG, GIF, WebP)."
+            ),
+            remediation: Some(
+                "Verify the file is a valid PNG, JPEG, GIF, or WebP image.".to_string(),
+            ),
+        });
+    };
+
+    if !allowed_exts.contains(&ext.as_str()) {
+        return Err(SncfrError::KbError {
+            code: ErrorCode::KbUploadRefused,
+            message: format!(
+                "Attachment upload refused: `{file_name}` sniffed as `{sniffed}` which disagrees with extension `.{ext}`."
+            ),
+            remediation: Some(format!(
+                "Rename `{file_name}` to use `.{}`.",
+                allowed_exts[0]
+            )),
+        });
+    }
+
+    if !pack_upload_types
+        .iter()
+        .any(|t| t.eq_ignore_ascii_case(sniffed))
+    {
+        return Err(SncfrError::KbError {
+            code: ErrorCode::KbUploadRefused,
+            message: format!(
+                "Attachment upload refused: `{sniffed}` is not permitted by pack `kb.upload_types`."
+            ),
+            remediation: None,
+        });
+    }
+
+    Ok(sniffed)
 }
 
 fn verify_draft_still_valid(
@@ -1353,5 +1572,34 @@ mod tests {
         meta.servicenow.sys_id = "00000000000000000000000000000000".into();
         let err2 = check_local_identity(Path::new("/tmp/KB0001234"), &meta, &state).unwrap_err();
         assert_eq!(err2.code(), ErrorCode::KbIdentityMismatch);
+    }
+
+    /// CT-KB-92 (unit): Sniffing rejects SVG/HTML/disguised files and extension mismatches, accepts PNG/JPEG/GIF/WebP.
+    #[test]
+    fn ct_kb_92_sniff_and_validate_upload_rules() {
+        let allowed = vec![
+            "image/png".to_string(),
+            "image/jpeg".to_string(),
+            "image/gif".to_string(),
+            "image/webp".to_string(),
+        ];
+        let png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
+        assert_eq!(
+            sniff_and_validate_upload("diagram.png", png, &allowed).unwrap(),
+            "image/png"
+        );
+        // Extension disagrees with sniffed magic bytes -> refused
+        let err = sniff_and_validate_upload("diagram.jpg", png, &allowed).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::KbUploadRefused);
+
+        // SVG disguised as .png -> refused
+        let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>";
+        let err_svg = sniff_and_validate_upload("evil.png", svg, &allowed).unwrap_err();
+        assert_eq!(err_svg.code(), ErrorCode::KbUploadRefused);
+
+        // .svg extension refused even if pack tried to allow image/svg+xml
+        let wide = vec!["image/svg+xml".to_string(), "image/png".to_string()];
+        let err_svg_ext = sniff_and_validate_upload("evil.svg", png, &wide).unwrap_err();
+        assert_eq!(err_svg_ext.code(), ErrorCode::KbUploadRefused);
     }
 }
