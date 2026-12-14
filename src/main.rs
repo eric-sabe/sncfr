@@ -348,7 +348,10 @@ async fn main() -> ExitCode {
                     }
                 };
             }
-            KbCommands::Pull(_) | KbCommands::Status(_) | KbCommands::Diff(_) => {}
+            KbCommands::Pull(_)
+            | KbCommands::Status(_)
+            | KbCommands::Diff(_)
+            | KbCommands::Refresh(_) => {}
         },
         Commands::Recipe(sncfr::cli::RecipeCommands::List) => {
             let recipes = sncfr::recipe::list(sncfr::pack::active());
@@ -682,6 +685,21 @@ async fn execute_authenticated_command(
                     Some(&client),
                     &args.targets,
                     args.all,
+                    &root,
+                    &sncfr::pack::active().kb,
+                    resolved_output,
+                )
+                .await
+            }
+            KbCommands::Refresh(args) => {
+                let root = sncfr::kb::validate::resolve_kb_root(
+                    kb_args.root.as_deref(),
+                    profile.kb_root.as_deref(),
+                );
+                sncfr::kb::refresh::execute_kb_refresh(
+                    &client,
+                    &args.target,
+                    args.mark_merged,
                     &root,
                     &sncfr::pack::active().kb,
                     resolved_output,

@@ -470,3 +470,88 @@ fn ct_kb_45b_diff_offline_zero_requests_null_remote() {
     assert!(json["metadata"]["remote_changed"].is_null());
     assert!(json["conversion_only"].is_null());
 }
+
+/// CT-KB-44 & CT-KB-44c: `kb refresh` writes `.snkb-remote/`, keeps `article.md` untouched;
+/// `kb refresh --mark-merged` requires `remote.json` (else exit 2 `KB_REFRESH_STALE`),
+/// re-reads fresh from ServiceNow, removes `.snkb-remote/`, and preserves `article.md`.
+#[tokio::test]
+async fn ct_kb_44_refresh_and_mark_merged() {
+    let server = wiremock::MockServer::start().await;
+    support::kb::mount_kb(&server, support::kb::KbScenario::Standard).await;
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("knowledge");
+
+    let run = |args: &[&str]| {
+        sncfr_bin()
+            .env("SNCFR_INSTANCE", server.uri())
+            .env("SNCFR_API_KEY", "test-api-key")
+            .env("SNCFR_CONFIG", tmp.path().join("config.toml"))
+            .env("SNCFR_CACHE_DIR", tmp.path().join("cache"))
+            .args(args)
+            .output()
+            .unwrap()
+    };
+
+    // 1. Pull KB0001234.
+    let out = run(&["kb", "--root", root.to_str().unwrap(), "pull", "KB0001234"]);
+    assert_eq!(out.status.code(), Some(0));
+
+    // CT-KB-44c: `--mark-merged` before `refresh` exits 2 KB_REFRESH_STALE.
+    let stale = run(&[
+        "kb",
+        "--root",
+        root.to_str().unwrap(),
+        "refresh",
+        "--mark-merged",
+        "KB0001234",
+    ]);
+    assert_eq!(stale.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&stale.stderr).contains("KB_REFRESH_STALE"));
+
+    // Edit local article.md.
+    let local_edit = "## VPN Setup\n\nMy local edit.\n";
+    fs::write(root.join("KB0001234/article.md"), local_edit).unwrap();
+
+    // 2. Refresh -> writes `.snkb-remote/`, leaves `article.md` untouched.
+    let ref_out = run(&[
+        "kb",
+        "--root",
+        root.to_str().unwrap(),
+        "refresh",
+        "KB0001234",
+    ]);
+    assert_eq!(
+        ref_out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&ref_out.stderr)
+    );
+    assert!(root.join("KB0001234/.snkb-remote/.gitignore").exists());
+    assert!(root.join("KB0001234/.snkb-remote/remote.json").exists());
+    assert!(root.join("KB0001234/.snkb-remote/remote.md").exists());
+    assert_eq!(
+        fs::read_to_string(root.join("KB0001234/article.md")).unwrap(),
+        local_edit
+    );
+
+    // 3. Mark merged -> deletes `.snkb-remote/`, keeps `article.md`.
+    let mm_out = run(&[
+        "kb",
+        "--root",
+        root.to_str().unwrap(),
+        "refresh",
+        "--mark-merged",
+        "KB0001234",
+    ]);
+    assert_eq!(
+        mm_out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&mm_out.stderr)
+    );
+    assert!(!root.join("KB0001234/.snkb-remote").exists());
+    assert_eq!(
+        fs::read_to_string(root.join("KB0001234/article.md")).unwrap(),
+        local_edit
+    );
+}

@@ -199,6 +199,19 @@ pub enum KbCommands {
 
     /// Show five-category local and remote changes for KB article directories (KB-DIFF-1..4)
     Diff(KbDiffArgs),
+
+    /// Fetch remote KB changes into `.snkb-remote/` or mark manual merge complete (KB-CONF-4, 5)
+    Refresh(KbRefreshArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct KbRefreshArgs {
+    /// KB article number or directory path
+    pub target: String,
+
+    /// Declare manual merge complete and advance baseline from a fresh ServiceNow read
+    #[arg(long)]
+    pub mark_merged: bool,
 }
 
 #[derive(Debug, Clone, Args)]
