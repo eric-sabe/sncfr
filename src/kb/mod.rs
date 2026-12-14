@@ -2,9 +2,11 @@
 //!
 //! See `docs/specs/kb-markdown-sync.md` and `docs/adr/0005-kb-markdown-sync.md`.
 
+pub mod canonical;
 pub mod convert;
 pub mod fsio;
 pub mod model;
+pub mod validate;
 
 use crate::cli::{KbConvertArgs, KbConvertTarget};
 use crate::error::{ErrorCode, SncfrError};

@@ -187,6 +187,16 @@ pub struct KbArgs {
 pub enum KbCommands {
     /// Convert HTML <-> GitHub-Flavored Markdown offline with fidelity findings (KB-CONV-8)
     Convert(KbConvertArgs),
+
+    /// Validate round-trip and local fidelity of exported KB article directories offline (KB-VAL-1..7)
+    Validate(KbValidateArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct KbValidateArgs {
+    /// One or more KB article numbers (under `--root`) or article directory paths
+    #[arg(required = true, num_args = 1..)]
+    pub targets: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]

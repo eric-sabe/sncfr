@@ -253,7 +253,7 @@ pub fn sanitize_html(raw_html: &str, profile: &EditorProfile) -> SanitizedBody {
     });
 
     let sanitized = builder.clean(raw_html).to_string();
-    let canonical_sha256 = sha256_hex(sanitized.as_bytes());
+    let canonical_sha256 = crate::kb::canonical::canonical_hash(&sanitized);
 
     SanitizedBody {
         html: sanitized,
