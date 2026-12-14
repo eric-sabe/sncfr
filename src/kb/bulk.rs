@@ -16,7 +16,9 @@ use crate::pack::merged::MergedKb;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// Bulk export selection parameters (stored in `.snkb-bulk.json` for `--resume` equality check).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,6 +133,77 @@ pub fn bulk_exit_precedence(codes: &[u8]) -> Option<u8> {
     codes.first().copied()
 }
 
+/// Loads and validates `<root>/.snkb-bulk.json` for `--resume` before any network request
+/// (KB-BULK-4, CT-KB-108).
+pub fn load_resume_state(root: &Path, expected: &BulkSelection) -> Result<BulkState, SncfrError> {
+    let path = root.join(".snkb-bulk.json");
+    let raw = fs::read_to_string(&path).map_err(|e| SncfrError::InvalidArgs {
+        message: format!(
+            "Cannot resume bulk export: failed to read '{}': {e}",
+            path.display()
+        ),
+        remediation: Some("Run without `--resume` to start a new bulk export.".to_string()),
+    })?;
+    let state: BulkState = serde_json::from_str(&raw).map_err(|e| SncfrError::InvalidArgs {
+        message: format!("Invalid .snkb-bulk.json: {e}"),
+        remediation: Some("Delete .snkb-bulk.json and run without `--resume`.".to_string()),
+    })?;
+    if &state.selection != expected {
+        return Err(SncfrError::InvalidArgs {
+            message: format!(
+                "Bulk resume selection mismatch.\n  Stored: {:?}\n  CLI:    {:?}",
+                state.selection, expected
+            ),
+            remediation: Some(
+                "Pass the same filters as the interrupted run, or omit `--resume` to start fresh."
+                    .to_string(),
+            ),
+        });
+    }
+    if let Some(ref cur) = state.cursor
+        && !crate::untrusted::is_sys_id(cur)
+    {
+        return Err(SncfrError::InvalidArgs {
+            message: format!(
+                "Invalid bulk resume cursor '{}': expected a 32-hex sys_id.",
+                crate::untrusted::inline(cur)
+            ),
+            remediation: Some("Delete .snkb-bulk.json and start a new bulk export.".to_string()),
+        });
+    }
+    Ok(state)
+}
+
+fn save_bulk_state(root: &Path, state: &BulkState) -> Result<(), SncfrError> {
+    if !root.exists() {
+        fs::create_dir_all(root).map_err(|e| SncfrError::InvalidArgs {
+            message: format!("Failed to create root '{}': {e}", root.display()),
+            remediation: None,
+        })?;
+    }
+    let final_path = root.join(".snkb-bulk.json");
+    let tmp_path = root.join(format!(".snkb-bulk.json.tmp.{}", std::process::id()));
+    let mut json = serde_json::to_string_pretty(state).map_err(|e| SncfrError::InvalidArgs {
+        message: format!("Failed to serialize bulk state: {e}"),
+        remediation: None,
+    })?;
+    json.push('\n');
+    fs::write(&tmp_path, json.as_bytes()).map_err(|e| SncfrError::InvalidArgs {
+        message: format!("Failed to write '{}': {e}", tmp_path.display()),
+        remediation: None,
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
+    }
+    fs::rename(&tmp_path, &final_path).map_err(|e| SncfrError::InvalidArgs {
+        message: format!("Failed to commit '{}': {e}", final_path.display()),
+        remediation: None,
+    })?;
+    Ok(())
+}
+
 /// Executes bulk keyset-paged export over a knowledge base (KB-BULK-1..7).
 pub async fn execute_kb_bulk_pull(
     client: &ReadOnlyClient,
@@ -145,19 +218,25 @@ pub async fn execute_kb_bulk_pull(
         });
     }
 
+    // Validate resume state BEFORE any network request (CT-KB-108).
+    let mut state = if opts.resume {
+        load_resume_state(&opts.root, &opts.selection)?
+    } else {
+        BulkState {
+            selection: opts.selection.clone(),
+            cursor: None,
+            exported: 0,
+            skipped: 0,
+            restricted: 0,
+            failed: 0,
+            results: Vec::new(),
+        }
+    };
+
     let kb_sys_id = resolve_knowledge_base(client, &opts.selection.knowledge_base).await?;
     let page_size = opts.page_size.clamp(1, 500);
-    let mut cursor: Option<String> = None;
-
-    let mut state = BulkState {
-        selection: opts.selection.clone(),
-        cursor: None,
-        exported: 0,
-        skipped: 0,
-        restricted: 0,
-        failed: 0,
-        results: Vec::new(),
-    };
+    let mut cursor: Option<String> = state.cursor.clone();
+    let mut last_progress = Instant::now();
 
     // Pass 1: collect metadata rows via keyset paging (`sys_id>` ordered by `sys_id`, KB-BULK-3)
     // without fetching bodies so incremental skips send zero body or attachment downloads (KB-BULK-5).
@@ -335,6 +414,7 @@ pub async fn execute_kb_bulk_pull(
                     Err(err) => {
                         let code = err.code().exit_code();
                         if code == 3 {
+                            let _ = save_bulk_state(&opts.root, &state);
                             return Err(err);
                         }
                         state.failed += 1;
@@ -352,6 +432,7 @@ pub async fn execute_kb_bulk_pull(
             Err(err) => {
                 let code = err.code().exit_code();
                 if code == 3 {
+                    let _ = save_bulk_state(&opts.root, &state);
                     return Err(err);
                 }
                 state.failed += 1;
@@ -365,7 +446,17 @@ pub async fn execute_kb_bulk_pull(
                 });
             }
         }
+        if last_progress.elapsed() >= Duration::from_secs(10) {
+            eprintln!(
+                "exported {}, skipped {}, failed {}",
+                state.exported, state.skipped, state.failed
+            );
+            let _ = save_bulk_state(&opts.root, &state);
+            last_progress = Instant::now();
+        }
     }
+
+    save_bulk_state(&opts.root, &state)?;
 
     let rendered = match fmt {
         ResolvedOutputFormat::Json => {
@@ -381,4 +472,82 @@ pub async fn execute_kb_bulk_pull(
     };
 
     Ok((rendered, bulk_exit_precedence(&failure_codes)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    /// CT-KB-108: `.snkb-bulk.json` selection mismatch or injected cursor exits 2 before any request.
+    #[test]
+    fn ct_kb_108_resume_selection_and_cursor_guards() {
+        let tmp = TempDir::new().unwrap();
+        let sel_a = BulkSelection {
+            knowledge_base: "0a1b0000000000000000000000000001".into(),
+            category: None,
+            state: "published".into(),
+            since: None,
+            limit: None,
+            include_restricted: false,
+            no_attachments: false,
+        };
+        let mut sel_b = sel_a.clone();
+        sel_b.knowledge_base = "0a1b0000000000000000000000000009".into();
+
+        // Missing file -> exit 2
+        assert_eq!(
+            load_resume_state(tmp.path(), &sel_a)
+                .unwrap_err()
+                .code()
+                .exit_code(),
+            2
+        );
+
+        // Selection mismatch -> exit 2
+        let st = BulkState {
+            selection: sel_b,
+            cursor: Some("b0000000000000000000000000000001".into()),
+            exported: 1,
+            skipped: 0,
+            restricted: 0,
+            failed: 0,
+            results: vec![],
+        };
+        save_bulk_state(tmp.path(), &st).unwrap();
+        assert_eq!(
+            load_resume_state(tmp.path(), &sel_a)
+                .unwrap_err()
+                .code()
+                .exit_code(),
+            2
+        );
+
+        // Injected cursor -> exit 2
+        let bad_cur = BulkState {
+            selection: sel_a.clone(),
+            cursor: Some("x^ORactive=true".into()),
+            exported: 1,
+            skipped: 0,
+            restricted: 0,
+            failed: 0,
+            results: vec![],
+        };
+        save_bulk_state(tmp.path(), &bad_cur).unwrap();
+        assert_eq!(
+            load_resume_state(tmp.path(), &sel_a)
+                .unwrap_err()
+                .code()
+                .exit_code(),
+            2
+        );
+    }
+
+    #[test]
+    fn bulk_exit_precedence_order() {
+        assert_eq!(bulk_exit_precedence(&[]), None);
+        assert_eq!(bulk_exit_precedence(&[7, 5, 2, 11, 10, 4]), Some(4));
+        assert_eq!(bulk_exit_precedence(&[7, 2, 10]), Some(10));
+        assert_eq!(bulk_exit_precedence(&[7, 2, 11]), Some(11));
+    }
 }

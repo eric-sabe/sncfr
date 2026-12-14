@@ -209,6 +209,33 @@ pub async fn mount_kb(server: &MockServer, scenario: KbScenario) {
         .mount(server)
         .await;
 
+    if scenario == KbScenario::Bulk250 {
+        Mock::given(method("GET"))
+            .and(wiremock::matchers::path_regex(
+                r"^/api/now/table/kb_knowledge/b000000000000000000000000000[0-9]{4}$",
+            ))
+            .respond_with(|req: &Request| {
+                let sid = req.url.path().rsplit('/').next().unwrap_or("");
+                let idx: usize = sid[28..].parse().unwrap_or(1);
+                let num = format!("KB000{:04}", 2000 + idx);
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "result": kb_row(
+                        sid,
+                        &num,
+                        "1.0",
+                        "published",
+                        true,
+                        1,
+                        &format!("<p>Bulk article {num}.</p>"),
+                        KB_BASE_BULK_SYS_ID,
+                        "Bulk Knowledge Base",
+                    )
+                }))
+            })
+            .mount(server)
+            .await;
+    }
+
     Mock::given(method("GET"))
         .and(path(format!("/api/now/table/kb_knowledge/{KB0001234_DRAFT_SYS_ID}")))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({

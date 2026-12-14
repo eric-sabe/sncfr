@@ -555,3 +555,63 @@ async fn ct_kb_44_refresh_and_mark_merged() {
         local_edit
     );
 }
+
+/// CT-KB-48 / CT-KB-49b / CT-KB-50 (bulk): Bulk export with keyset paging exports cleanly,
+/// writes `.snkb-bulk.json`, skips unchanged articles on second run with zero body downloads,
+/// and sends only GET requests.
+#[tokio::test]
+async fn ct_kb_48_49b_50_bulk_export_and_incremental_skip() {
+    let server = wiremock::MockServer::start().await;
+    support::kb::mount_kb(&server, support::kb::KbScenario::Bulk250).await;
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("knowledge");
+
+    let run_bulk = || {
+        sncfr_bin()
+            .env("SNCFR_INSTANCE", server.uri())
+            .env("SNCFR_API_KEY", "test-api-key")
+            .env("SNCFR_CONFIG", tmp.path().join("config.toml"))
+            .env("SNCFR_CACHE_DIR", tmp.path().join("cache"))
+            .args([
+                "kb",
+                "--root",
+                root.to_str().unwrap(),
+                "pull",
+                "--knowledge-base",
+                support::kb::KB_BASE_BULK_SYS_ID,
+                "--all",
+                "--limit",
+                "5",
+                "--json",
+            ])
+            .output()
+            .unwrap()
+    };
+
+    let out1 = run_bulk();
+    assert_eq!(
+        out1.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out1.stderr)
+    );
+    let j1: serde_json::Value = serde_json::from_slice(&out1.stdout).unwrap();
+    assert_eq!(j1["exported"], 5);
+    assert_eq!(j1["skipped"], 0);
+    assert!(root.join(".snkb-bulk.json").exists());
+
+    let reqs_after_first = server.received_requests().await.unwrap().len();
+
+    // Second run: all 5 unchanged -> skipped with zero body/attachment GETs (CT-KB-49b).
+    let out2 = run_bulk();
+    assert_eq!(out2.status.code(), Some(0));
+    let j2: serde_json::Value = serde_json::from_slice(&out2.stdout).unwrap();
+    assert_eq!(j2["exported"], 0);
+    assert_eq!(j2["skipped"], 5);
+
+    let all_reqs = server.received_requests().await.unwrap();
+    // Only 1 metadata page query should have been sent on the second run.
+    assert_eq!(all_reqs.len() - reqs_after_first, 1);
+    // NA-KB-1 / CT-KB-50: every request is GET.
+    assert!(all_reqs.iter().all(|r| r.method == "GET"));
+}
