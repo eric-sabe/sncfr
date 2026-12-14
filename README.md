@@ -14,6 +14,7 @@ An agent-friendly, **read-only-by-default** Rust CLI for non-admin ServiceNow us
 - **Read-Only by Default, Validated Dry-Run on Mutations**: Exploration commands never mutate state. Mutating commands (`comment`, `note`, `update`, `create`, `attach`, `approve`) run a **Validated Dry-Run Preview** against the live instance by default and require an explicit `--write` flag to commit. Ticket deletion is never supported (`MutatingClient` has zero `DELETE` methods).
 - **Corporate SSO Native**: Authenticates via an isolated `--app` window in your enterprise-managed browser (Chrome, Edge, Brave, Arc) over Chrome DevTools Protocol (CDP), preserving Okta FastPass, Microsoft Entra Conditional Access, and client certificates while storing session tokens in the OS Keychain.
 - **Single-Roundtrip Ticket Dossiers**: `sncfr show INC0010042` uses `/api/now/batch` to assemble curated ticket fields, non-empty custom fields (`u_*`, `x_*`), Service Catalog variables (for `RITM`/`SCTASK`), chronological comments & work notes (`sys_journal_field` with automatic `403` inline fallback), related tasks/approvals, and attachments in one request—cutting LLM token usage by ~90%.
+- **Knowledge Base Markdown Sync (`sncfr kb`)**: Export ServiceNow Knowledge Base articles (including standard templates and attachments) into deterministic Markdown directories, validate HTML $\leftrightarrow$ Markdown round-trip fidelity offline, detect remote/local conflicts, bulk-export with resume, and push reviewed revisions to existing ServiceNow Draft versions via `--write --plan <sha256>` ([`docs/kb/README.md`](docs/kb/README.md)).
 - **Dual-Mode Output (Human TTY vs. Coding Agent)**: Automatically renders ANSI-styled dossiers, status color-coding, and OSC 8 clickable ServiceNow links on an interactive terminal, and switches to token-compact GitHub-Flavored Markdown or pruned JSON when piped to an AI agent or script.
 
 ---
@@ -48,10 +49,10 @@ cargo install --git https://github.com/eric-sabe/sncfr.git
 ```
 
 > [!IMPORTANT]
-> `main` carries `0.3.0-dev` (Knowledge Base Markdown sync in development). For the latest stable release (**0.2.0**, adding Instance Packs, fail-closed value checks, post-write checks, `discover`, `triage`, `cmdb lookup`, and recipes), pin the release tag:
+> Latest release: **0.3.0** (adds Knowledge Base Markdown Sync `sncfr kb`, building on 0.2.0's Instance Packs, fail-closed value checks, post-write checks, `discover`, `triage`, `cmdb lookup`, and recipes). To pin a release tag:
 >
 > ```bash
-> cargo install --git https://github.com/eric-sabe/sncfr.git --tag v0.2.0
+> cargo install --git https://github.com/eric-sabe/sncfr.git --tag v0.3.0
 > ```
 >
 > Read [Behavior changes from 0.1.x](#behavior-changes-from-01x) before upgrading from 0.1.x.
