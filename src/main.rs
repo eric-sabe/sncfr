@@ -307,7 +307,10 @@ async fn main() -> ExitCode {
                 };
             }
             KbCommands::Validate(args) => {
-                let root = sncfr::kb::validate::resolve_kb_root(kb_args.root.as_deref(), None);
+                let root = sncfr::kb::validate::resolve_kb_root(
+                    kb_args.root.as_deref(),
+                    resolved_profile.as_ref().and_then(|p| p.kb_root.as_deref()),
+                );
                 return match sncfr::kb::validate::execute_kb_validate(
                     &args.targets,
                     &root,
@@ -320,6 +323,7 @@ async fn main() -> ExitCode {
                     }
                 };
             }
+            KbCommands::Pull(_) => {}
         },
         Commands::Recipe(sncfr::cli::RecipeCommands::List) => {
             let recipes = sncfr::recipe::list(sncfr::pack::active());
@@ -608,11 +612,33 @@ async fn execute_authenticated_command(
                 emit_mutation(&report, resolved_output)
             }
         },
+        Commands::Kb(kb_args) => match &kb_args.command {
+            KbCommands::Pull(args) => {
+                let root = sncfr::kb::validate::resolve_kb_root(
+                    kb_args.root.as_deref(),
+                    profile.kb_root.as_deref(),
+                );
+                let opts = sncfr::kb::pull::PullOptions {
+                    root,
+                    version: args.version.clone(),
+                    no_attachments: args.no_attachments,
+                    force: args.force,
+                };
+                sncfr::kb::pull::execute_kb_pull(
+                    &client,
+                    &args.targets,
+                    &opts,
+                    &sncfr::pack::active().kb,
+                    resolved_output,
+                )
+                .await
+            }
+            KbCommands::Convert(_) | KbCommands::Validate(_) => unreachable!(),
+        },
         Commands::Auth(_)
         | Commands::Skill(_)
         | Commands::Pack(_)
-        | Commands::Recipe(sncfr::cli::RecipeCommands::List)
-        | Commands::Kb(_) => unreachable!(),
+        | Commands::Recipe(sncfr::cli::RecipeCommands::List) => unreachable!(),
     }
 }
 

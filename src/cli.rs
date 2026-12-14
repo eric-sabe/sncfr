@@ -185,11 +185,34 @@ pub struct KbArgs {
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum KbCommands {
+    /// Export one or more Knowledge Base articles to local Markdown directories (KB-EXP-1)
+    Pull(KbPullArgs),
+
     /// Convert HTML <-> GitHub-Flavored Markdown offline with fidelity findings (KB-CONV-8)
     Convert(KbConvertArgs),
 
     /// Validate round-trip and local fidelity of exported KB article directories offline (KB-VAL-1..7)
     Validate(KbValidateArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+#[command(disable_version_flag = true)]
+pub struct KbPullArgs {
+    /// One or more KB article numbers (e.g. `KB0001234`) or 32-hex `sys_id`s
+    #[arg(required = true, num_args = 1..)]
+    pub targets: Vec<String>,
+
+    /// Explicit version number to export (allowed only with a single article number)
+    #[arg(long, value_name = "VERSION")]
+    pub version: Option<String>,
+
+    /// Skip downloading attachments (recorded as `missing: not_downloaded`)
+    #[arg(long)]
+    pub no_attachments: bool,
+
+    /// Overwrite local `article.md` and non-management metadata even when local changes exist
+    #[arg(long)]
+    pub force: bool,
 }
 
 #[derive(Debug, Clone, Args)]

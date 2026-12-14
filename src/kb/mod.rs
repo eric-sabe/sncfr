@@ -6,6 +6,7 @@ pub mod canonical;
 pub mod convert;
 pub mod fsio;
 pub mod model;
+pub mod pull;
 pub mod remote;
 pub mod validate;
 
