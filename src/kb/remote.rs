@@ -135,7 +135,8 @@ pub fn parse_kb_row(row: &Value, kb: &MergedKb, body_col: Option<&str>) -> KbVer
         knowledge_base_sys_id: val(kb_col),
         category: opt_non_empty(disp(cat_col)),
         category_sys_id: opt_non_empty(val(cat_col)),
-        version: val("version"),
+        // ADR-0006 (F-18): `version` is a reference to `kb_version`; `display_value` is the version number.
+        version: disp("version"),
         workflow_state: val(ws_col).to_ascii_lowercase(),
         latest,
         sys_mod_count,
@@ -197,19 +198,21 @@ pub fn select_version<'a>(
         });
     }
 
-    // Step 3: Rows in more than one knowledge base, or two rows with the same version number (F-4).
-    let kbs: BTreeSet<&str> = rows
+    // Step 3: Non-outdated rows in more than one knowledge base, or two rows with the same version
+    // number (F-4, ADR-0006 Defect #4: moved articles may leave older `outdated` rows in the prior KB).
+    let active_kbs: BTreeSet<&str> = rows
         .iter()
+        .filter(|r| r.workflow_state != "outdated")
         .map(|r| r.knowledge_base_sys_id.as_str())
         .filter(|s| !s.is_empty())
         .collect();
-    if kbs.len() > 1 {
+    if active_kbs.len() > 1 {
         let list = format_candidates(rows);
         return Err(SncfrError::KbError {
             code: ErrorCode::KbAmbiguousVersion,
             message: format!(
                 "Article number {number_label} exists in {} different knowledge bases:\n{list}",
-                kbs.len()
+                active_kbs.len()
             ),
             remediation: Some(
                 "Re-run with the exact `sys_id` of the article version you want.".to_string(),
@@ -485,6 +488,50 @@ pub async fn resolve_article(
             .await;
     }
     Ok(chosen)
+}
+
+/// Checks KB-level user-criteria M2M tables (`kb_uc_can_read_mtom`, `kb_uc_cannot_read_mtom`)
+/// per ADR-0006 (`read_restricted`, Defect #2).
+///
+/// Returns `ReadRestricted::True` if either table has a row for `kb_sys_id`,
+/// `ReadRestricted::False` if both tables are readable and empty, and
+/// `ReadRestricted::Unknown` if either table is unreadable (e.g. 403 for non-admins).
+pub async fn check_kb_base_read_restricted(
+    client: &ReadOnlyClient,
+    kb_sys_id: &str,
+) -> ReadRestricted {
+    if kb_sys_id.trim().is_empty() {
+        return ReadRestricted::Unknown;
+    }
+    let Ok(safe_kb) = crate::untrusted::query_value(kb_sys_id) else {
+        return ReadRestricted::Unknown;
+    };
+    let query = format!("kb_knowledge_base={safe_kb}");
+    let mut any_unreadable = false;
+    for table in ["kb_uc_can_read_mtom", "kb_uc_cannot_read_mtom"] {
+        let path = format!("/api/now/table/{table}");
+        match client
+            .get_json::<TableListResponse>(
+                &path,
+                &[
+                    ("sysparm_query", query.as_str()),
+                    ("sysparm_limit", "1"),
+                    ("sysparm_fields", "sys_id"),
+                    ("sysparm_no_count", "true"),
+                ],
+            )
+            .await
+        {
+            Ok(resp) if !resp.result.is_empty() => return ReadRestricted::True,
+            Ok(_) => {}
+            Err(_) => any_unreadable = true,
+        }
+    }
+    if any_unreadable {
+        ReadRestricted::Unknown
+    } else {
+        ReadRestricted::False
+    }
 }
 
 /// One row from `sys_attachment` for a KB article version (KB-ATT-1).
@@ -783,6 +830,15 @@ mod tests {
         let err = select_version(&rows, "KB0001234", None).unwrap_err();
         assert_eq!(err.code(), ErrorCode::KbAmbiguousVersion);
         assert!(err.to_string().contains("different knowledge bases"));
+
+        // ADR-0006 Defect #4: moved article with older outdated version in prior KB resolves cleanly.
+        let moved = vec![
+            mk_row("aaa", "1.0", "outdated", false, "kb_old"),
+            mk_row("bbb", "2.0", "published", true, "kb_new"),
+        ];
+        let picked = select_version(&moved, "KB0001234", None).unwrap();
+        assert_eq!(picked.version, "2.0");
+        assert_eq!(picked.knowledge_base_sys_id, "kb_new");
     }
 
     /// CT-KB-109: Push-target resolution: one draft; none; two; foreign draft in another KB.

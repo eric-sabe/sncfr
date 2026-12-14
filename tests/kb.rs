@@ -654,3 +654,47 @@ async fn ct_kb_59_68_51_push_gates_zero_requests() {
     // Zero network requests sent for any of the above.
     assert!(server.received_requests().await.unwrap().is_empty());
 }
+
+/// ADR-0006 (F-18 & Defect #1/#2): `version` reads `display_value` ("2.0", not `kb_version` sys_id),
+/// and 403 on `kb_uc_can_read_mtom` / `kb_uc_cannot_read_mtom` marks `read_restricted: unknown`.
+#[tokio::test]
+async fn adr_0006_version_display_value_and_mtom_forbidden_unknown() {
+    let server = wiremock::MockServer::start().await;
+    support::kb::mount_kb(&server, support::kb::KbScenario::KbMtomForbidden).await;
+
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("knowledge");
+    let out = sncfr_bin()
+        .env("SNCFR_INSTANCE", server.uri())
+        .env("SNCFR_API_KEY", "test-api-key")
+        .env("SNCFR_CONFIG", tmp.path().join("config.toml"))
+        .env("SNCFR_CACHE_DIR", tmp.path().join("cache"))
+        .args([
+            "kb",
+            "--root",
+            root.to_str().unwrap(),
+            "pull",
+            "KB0001234",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["version"], "2.0");
+
+    let meta = std::fs::read_to_string(root.join("KB0001234/metadata.yaml")).unwrap();
+    assert!(
+        meta.contains("version: \"2.0\"")
+            || meta.contains("version: '2.0'")
+            || meta.contains("version: 2.0"),
+        "meta:\n{meta}"
+    );
+    assert!(meta.contains("read_restricted: unknown"), "meta:\n{meta}");
+}

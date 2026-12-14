@@ -361,11 +361,15 @@ async fn probe_kb_capabilities(
         kb.field_names.knowledge_base,
         kb.field_names.category,
     );
+    // ADR-0006 Defect #3: query published rows with limit 10 (falling back to unfiltered limit 10)
+    // so row-level ACLs hiding the first row do not leave `sample_row` empty.
+    let pub_query = format!("{}=published", kb.field_names.workflow_state);
     let sample_res = client
         .get_json::<Value>(
             "/api/now/table/kb_knowledge",
             &[
-                ("sysparm_limit", "1"),
+                ("sysparm_query", pub_query.as_str()),
+                ("sysparm_limit", "10"),
                 ("sysparm_fields", sample_fields.as_str()),
                 ("sysparm_display_value", "all"),
                 ("sysparm_exclude_reference_link", "true"),
@@ -373,6 +377,29 @@ async fn probe_kb_capabilities(
             ],
         )
         .await;
+
+    let sample_res = match sample_res {
+        Ok(ref val)
+            if val
+                .get("result")
+                .and_then(|r| r.as_array())
+                .is_none_or(|arr| arr.is_empty()) =>
+        {
+            client
+                .get_json::<Value>(
+                    "/api/now/table/kb_knowledge",
+                    &[
+                        ("sysparm_limit", "10"),
+                        ("sysparm_fields", sample_fields.as_str()),
+                        ("sysparm_display_value", "all"),
+                        ("sysparm_exclude_reference_link", "true"),
+                        ("sysparm_no_count", "true"),
+                    ],
+                )
+                .await
+        }
+        other => other,
+    };
 
     let sample_row = match sample_res {
         Ok(val) => {

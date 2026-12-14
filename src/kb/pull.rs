@@ -14,7 +14,9 @@ use crate::kb::model::{
     MissingReason, ReadRestricted, RemoteState, STATE_SCHEMA_VERSION, ServiceNowIdentity,
     StateFinding, SyncState, UnsupportedBody, sha256_hex,
 };
-use crate::kb::remote::{KbVersionRow, fetch_attachments, resolve_article};
+use crate::kb::remote::{
+    KbVersionRow, check_kb_base_read_restricted, fetch_attachments, resolve_article,
+};
 use crate::kb::validate::map_fsio_error;
 use crate::output::ResolvedOutputFormat;
 use crate::pack::merged::MergedKb;
@@ -131,6 +133,15 @@ pub async fn pull_resolved_row(
         }
     }
 
+    // ADR-0006 (read_restricted, Defect #2): if article-level fields are empty, check KB-level M2M tables.
+    let effective_read_restricted = match row.read_restricted {
+        ReadRestricted::True => ReadRestricted::True,
+        ReadRestricted::Unknown => ReadRestricted::Unknown,
+        ReadRestricted::False => {
+            check_kb_base_read_restricted(client, &row.knowledge_base_sys_id).await
+        }
+    };
+
     let metadata = Metadata {
         servicenow: ServiceNowIdentity {
             number: row.number.clone(),
@@ -146,7 +157,7 @@ pub async fn pull_resolved_row(
         },
         title: row.short_description.clone(),
         fields: mapped_fields,
-        read_restricted: row.read_restricted,
+        read_restricted: effective_read_restricted,
         management: preserved_management.clone(),
         extra: preserved_extra,
     };
@@ -568,7 +579,7 @@ pub async fn pull_resolved_row(
             "Tip: add `**/.snkb-remote/`, `**/.snkb.lock`, and `.snkb-bulk.json` to .gitignore."
         );
     }
-    match row.read_restricted {
+    match effective_read_restricted {
         ReadRestricted::True => {
             eprintln!(
                 "Restricted: {} is readable only by selected users. Do not commit it to a shared repository.",
@@ -592,7 +603,7 @@ pub async fn pull_resolved_row(
         } else {
             "updated".to_string()
         },
-        read_restricted: row.read_restricted,
+        read_restricted: effective_read_restricted,
         first_export,
         findings_count: all_findings.len(),
         attachments_count,

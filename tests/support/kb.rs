@@ -40,6 +40,8 @@ pub enum KbScenario {
     AttachmentEdgeCases,
     /// Bulk knowledge base with 250 articles for keyset paging tests.
     Bulk250,
+    /// KB-level user-criteria M2M tables return 403 Forbidden (non-admin ACL, ADR-0006).
+    KbMtomForbidden,
 }
 
 fn dv(value: &str, display: &str) -> Value {
@@ -67,7 +69,8 @@ fn kb_row(
         "article_type": dv("text", "HTML"),
         "kb_knowledge_base": dv(kb_sys_id, kb_title),
         "kb_category": dv(KB_CAT_NETWORK_SYS_ID, "Network"),
-        "version": dv(version, version),
+        // ADR-0006 F-18: `version` is a reference to `kb_version` (raw value = 32-hex sys_id, display = "2.0").
+        "version": dv("a0b10000000000000000000000000001", version),
         "workflow_state": dv(workflow_state, workflow_state),
         "latest": dv(if latest { "true" } else { "false" }, if latest { "true" } else { "false" }),
         "sys_mod_count": dv(&mod_count.to_string(), &mod_count.to_string()),
@@ -311,4 +314,20 @@ pub async fn mount_kb(server: &MockServer, scenario: KbScenario) {
         .respond_with(ResponseTemplate::new(403))
         .mount(server)
         .await;
+
+    // ADR-0006: KB-level read restriction lives in `kb_uc_can_read_mtom` / `kb_uc_cannot_read_mtom`.
+    for mtom in ["kb_uc_can_read_mtom", "kb_uc_cannot_read_mtom"] {
+        let resp = if scenario == KbScenario::KbMtomForbidden {
+            ResponseTemplate::new(403).set_body_json(json!({
+                "error": { "message": "User Not Authorized", "detail": "ACL restricted" }
+            }))
+        } else {
+            ResponseTemplate::new(200).set_body_json(json!({ "result": [] }))
+        };
+        Mock::given(method("GET"))
+            .and(path(format!("/api/now/table/{mtom}")))
+            .respond_with(resp)
+            .mount(server)
+            .await;
+    }
 }

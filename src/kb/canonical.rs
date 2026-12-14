@@ -681,13 +681,19 @@ mod tests {
         assert_eq!(links[2].form, "sp_kb_article");
     }
 
-    /// CT-KB-14 (round trip): Knowledge block round-trips without error.
+    /// CT-KB-14 (round trip): Knowledge block (ADR-0006 F-14) round-trips without error.
     #[test]
     fn ct_kb_14_knowledge_block_roundtrip_no_error() {
-        let html =
-            "<p>Intro</p><div data-kb-block=\"KBBLK0001\" class=\"kb-block\">Block content</div>";
+        let html = "<p>Intro</p><div id=\"kbblock_KBB0001234_1700000000000_kbblock\" class=\"kb-block-content-item mceNonEditable\"><div class=\"block-info\">KBB0001234<br><span class=\"block-info\">Shared notice</span></div></div>";
         let md = html_to_markdown(html, &HtmlToMdOptions::default());
         let rebuilt = markdown_to_html(&md.output, &MdToHtmlOptions::default());
+        assert!(
+            rebuilt
+                .html()
+                .contains("id=\"kbblock_KBB0001234_1700000000000_kbblock\""),
+            "expected kbblock id to survive round-trip: {}",
+            rebuilt.html()
+        );
         let base_tree = CanonicalTree::parse(html, DEFAULT_MAX_BODY_BYTES).unwrap();
         let rec_tree = CanonicalTree::parse(rebuilt.html(), DEFAULT_MAX_BODY_BYTES).unwrap();
         let diff = base_tree.compare(&rec_tree);
