@@ -7,8 +7,8 @@ use sncfr::auth::{
 };
 use sncfr::cache::InstanceCache;
 use sncfr::cli::{
-    ApprovalCommands, AuthCommands, AuthLoginArgs, CatalogCommands, Cli, Commands, PackCommands,
-    SkillCommands,
+    ApprovalCommands, AuthCommands, AuthLoginArgs, CatalogCommands, Cli, Commands, KbCommands,
+    PackCommands, SkillCommands,
 };
 use sncfr::client::{ReadOnlyClient, WritePermit};
 use sncfr::config::{AppConfig, ResolvedProfile};
@@ -296,6 +296,17 @@ async fn main() -> ExitCode {
                 }
             };
         }
+        Commands::Kb(kb_args) => match &kb_args.command {
+            KbCommands::Convert(args) => {
+                return match sncfr::kb::execute_kb_convert(args, is_stdout_tty) {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(err) => {
+                        eprintln!("{}", format_error(&err, output_format, is_stderr_tty));
+                        err.exit_code()
+                    }
+                };
+            }
+        },
         Commands::Recipe(sncfr::cli::RecipeCommands::List) => {
             let recipes = sncfr::recipe::list(sncfr::pack::active());
             println!(
@@ -586,7 +597,8 @@ async fn execute_authenticated_command(
         Commands::Auth(_)
         | Commands::Skill(_)
         | Commands::Pack(_)
-        | Commands::Recipe(sncfr::cli::RecipeCommands::List) => unreachable!(),
+        | Commands::Recipe(sncfr::cli::RecipeCommands::List)
+        | Commands::Kb(_) => unreachable!(),
     }
 }
 

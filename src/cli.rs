@@ -168,6 +168,45 @@ pub enum Commands {
     /// Validate or inspect Instance Packs (ADR-0004)
     #[command(subcommand)]
     Pack(PackCommands),
+
+    /// Knowledge Base Markdown sync: pull, convert, validate, diff, status, refresh, push (0.3.0)
+    Kb(KbArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct KbArgs {
+    /// Root directory holding KB article directories (default: profile `kb_root` or `./knowledge`)
+    #[arg(long, global = true, env = "SNCFR_KB_ROOT", value_name = "DIR")]
+    pub root: Option<PathBuf>,
+
+    #[command(subcommand)]
+    pub command: KbCommands,
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum KbCommands {
+    /// Convert HTML <-> GitHub-Flavored Markdown offline with fidelity findings (KB-CONV-8)
+    Convert(KbConvertArgs),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum KbConvertTarget {
+    Markdown,
+    Html,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct KbConvertArgs {
+    /// Input file path (HTML or Markdown)
+    pub path: PathBuf,
+
+    /// Target format (`markdown` or `html`)
+    #[arg(long, value_enum)]
+    pub to: KbConvertTarget,
+
+    /// Write converted output to this file instead of stdout
+    #[arg(long, value_name = "FILE")]
+    pub out: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Default, Args)]
@@ -219,6 +258,7 @@ impl Commands {
             | Self::Attach(_)
             | Self::Skill(_)
             | Self::Pack(_)
+            | Self::Kb(_)
             | Self::Doctor(_)
             | Self::Discover(_) => CommandOutputShape::Dossier,
             Self::List(_)

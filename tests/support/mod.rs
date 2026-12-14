@@ -7,6 +7,8 @@
 //! mock host so the pack binds.
 #![allow(dead_code)]
 
+pub mod kb;
+
 use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};

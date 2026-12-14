@@ -1,0 +1,231 @@
+//! Example Corp Knowledge Base wiremock harness (KB-TEST-2, KB-TEST-5).
+//!
+//! Fictional data only (`example.service-now.com`, synthetic KB numbers starting at `KB0001234`).
+
+use serde_json::{Value, json};
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
+
+pub const KB_BASE_SYS_ID: &str = "0a1b0000000000000000000000000001";
+pub const KB_BASE_BULK_SYS_ID: &str = "0a1b0000000000000000000000000009";
+pub const KB_CAT_NETWORK_SYS_ID: &str = "0a1b0000000000000000000000000002";
+
+pub const KB0001234_V1_SYS_ID: &str = "9f1c00000000000000000000000000e1";
+pub const KB0001234_V2_SYS_ID: &str = "9f1c00000000000000000000000000e2";
+pub const KB0001234_DRAFT_SYS_ID: &str = "7d4e00000000000000000000000000a9";
+
+pub const ATT_NET_V2_SYS_ID: &str = "1a2b0000000000000000000000000001";
+pub const ATT_VPN_V2_SYS_ID: &str = "1a2b0000000000000000000000000002";
+pub const ATT_NET_DRAFT_SYS_ID: &str = "2a2b0000000000000000000000000001";
+pub const ATT_VPN_DRAFT_SYS_ID: &str = "2a2b0000000000000000000000000002";
+pub const ATT_FORBIDDEN_SYS_ID: &str = "1a2b0000000000000000000000000003";
+
+/// Minimal valid 1x1 PNG bytes for attachment fixtures.
+pub const SAMPLE_PNG: &[u8] = &[
+    0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D', b'R',
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+    0xDE, 0x00, 0x00, 0x00, 0x0C, b'I', b'D', b'A', b'T', 0x08, 0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00,
+    0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB4, 0x00, 0x00, 0x00, 0x00, b'I', b'E', b'N',
+    b'D', 0xAE, 0x42, 0x60, 0x82,
+];
+
+/// Scenarios mounted onto a wiremock server for KB tests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KbScenario {
+    /// Standard KB0001234 with 1.0 outdated, 2.0 published latest, 2.01 draft (attachments copied).
+    Standard,
+    /// `kb_knowledge` returns 403 Forbidden.
+    Forbidden,
+    /// Attachments include one 403 and one colliding name.
+    AttachmentEdgeCases,
+    /// Bulk knowledge base with 250 articles for keyset paging tests.
+    Bulk250,
+}
+
+fn dv(value: &str, display: &str) -> Value {
+    json!({ "value": value, "display_value": display })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn kb_row(
+    sys_id: &str,
+    number: &str,
+    version: &str,
+    workflow_state: &str,
+    latest: bool,
+    mod_count: u64,
+    text: &str,
+    kb_sys_id: &str,
+    kb_title: &str,
+) -> Value {
+    json!({
+        "sys_id": dv(sys_id, sys_id),
+        "number": dv(number, number),
+        "short_description": dv("Configure the VPN client", "Configure the VPN client"),
+        "text": dv(text, text),
+        "sys_class_name": dv("kb_knowledge", "Knowledge"),
+        "article_type": dv("text", "HTML"),
+        "kb_knowledge_base": dv(kb_sys_id, kb_title),
+        "kb_category": dv(KB_CAT_NETWORK_SYS_ID, "Network"),
+        "version": dv(version, version),
+        "workflow_state": dv(workflow_state, workflow_state),
+        "latest": dv(if latest { "true" } else { "false" }, if latest { "true" } else { "false" }),
+        "sys_mod_count": dv(&mod_count.to_string(), &mod_count.to_string()),
+        "sys_updated_on": dv("2026-11-30 17:04:11", "2026-11-30 17:04:11"),
+        "roles": dv("", ""),
+        "can_read_user_criteria": dv("", ""),
+        "cannot_read_user_criteria": dv("", ""),
+    })
+}
+
+struct KbTableResponder {
+    scenario: KbScenario,
+}
+
+impl Respond for KbTableResponder {
+    fn respond(&self, req: &Request) -> ResponseTemplate {
+        if self.scenario == KbScenario::Forbidden {
+            return ResponseTemplate::new(403).set_body_json(json!({
+                "error": { "message": "User Not Authorized", "detail": "ACL restricted on kb_knowledge" }
+            }));
+        }
+        let q = req
+            .url
+            .query_pairs()
+            .find(|(k, _)| k == "sysparm_query")
+            .map(|(_, v)| v.into_owned())
+            .unwrap_or_default();
+
+        if self.scenario == KbScenario::Bulk250 && q.contains(KB_BASE_BULK_SYS_ID) {
+            let limit: usize = req
+                .url
+                .query_pairs()
+                .find(|(k, _)| k == "sysparm_limit")
+                .and_then(|(_, v)| v.parse().ok())
+                .unwrap_or(100);
+            let after = q
+                .split("sys_id>")
+                .nth(1)
+                .map(|s| s.split('^').next().unwrap_or("").to_string());
+            let mut rows = Vec::new();
+            for i in 1..=250usize {
+                let sid = format!("b000000000000000000000000000{i:04}");
+                if let Some(ref cursor) = after
+                    && sid.as_str() <= cursor.as_str()
+                {
+                    continue;
+                }
+                let num = format!("KB000{:04}", 2000 + i);
+                rows.push(kb_row(
+                    &sid,
+                    &num,
+                    "1.0",
+                    "published",
+                    true,
+                    1,
+                    &format!("<p>Bulk article {num}.</p>"),
+                    KB_BASE_BULK_SYS_ID,
+                    "Bulk Knowledge Base",
+                ));
+                if rows.len() >= limit {
+                    break;
+                }
+            }
+            return ResponseTemplate::new(200).set_body_json(json!({ "result": rows }));
+        }
+
+        let v2_html = format!(
+            "<h2>VPN Setup</h2><p>Follow these steps.</p><p><img src=\"/sys_attachment.do?sys_id={ATT_NET_V2_SYS_ID}\" alt=\"Network diagram\"></p><p>See <a href=\"kb_view.do?sysparm_article=KB0001100\">KB0001100</a>.</p>"
+        );
+        let draft_html = format!(
+            "<h2>VPN Setup</h2><p>Follow these steps.</p><p><img src=\"/sys_attachment.do?sys_id={ATT_NET_DRAFT_SYS_ID}\" alt=\"Network diagram\"></p><p>See <a href=\"kb_view.do?sysparm_article=KB0001100\">KB0001100</a>.</p>"
+        );
+
+        let rows = vec![
+            kb_row(
+                KB0001234_DRAFT_SYS_ID,
+                "KB0001234",
+                "2.01",
+                "draft",
+                false,
+                1,
+                &draft_html,
+                KB_BASE_SYS_ID,
+                "IT Self-Service",
+            ),
+            kb_row(
+                KB0001234_V2_SYS_ID,
+                "KB0001234",
+                "2.0",
+                "published",
+                true,
+                14,
+                &v2_html,
+                KB_BASE_SYS_ID,
+                "IT Self-Service",
+            ),
+            kb_row(
+                KB0001234_V1_SYS_ID,
+                "KB0001234",
+                "1.0",
+                "outdated",
+                false,
+                8,
+                "<p>Old version.</p>",
+                KB_BASE_SYS_ID,
+                "IT Self-Service",
+            ),
+        ];
+
+        ResponseTemplate::new(200).set_body_json(json!({ "result": rows }))
+    }
+}
+
+/// Mounts KB mock endpoints for `scenario` on `server`.
+pub async fn mount_kb(server: &MockServer, scenario: KbScenario) {
+    Mock::given(method("GET"))
+        .and(path("/api/now/table/kb_knowledge"))
+        .respond_with(KbTableResponder { scenario })
+        .mount(server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path(format!("/api/now/table/kb_knowledge/{KB0001234_V2_SYS_ID}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "result": kb_row(
+                KB0001234_V2_SYS_ID,
+                "KB0001234",
+                "2.0",
+                "published",
+                true,
+                14,
+                &format!(
+                    "<h2>VPN Setup</h2><p>Follow these steps.</p><p><img src=\"/sys_attachment.do?sys_id={ATT_NET_V2_SYS_ID}\" alt=\"Network diagram\"></p><p>See <a href=\"kb_view.do?sysparm_article=KB0001100\">KB0001100</a>.</p>"
+                ),
+                KB_BASE_SYS_ID,
+                "IT Self-Service",
+            )
+        })))
+        .mount(server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path(
+            "/api/now/attachment/".to_string() + ATT_NET_V2_SYS_ID + "/file",
+        ))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "image/png")
+                .set_body_bytes(SAMPLE_PNG.to_vec()),
+        )
+        .mount(server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path(
+            "/api/now/attachment/".to_string() + ATT_FORBIDDEN_SYS_ID + "/file",
+        ))
+        .respond_with(ResponseTemplate::new(403))
+        .mount(server)
+        .await;
+}

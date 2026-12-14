@@ -40,6 +40,50 @@ pub enum ErrorCode {
     /// Exit code 2: A recipe step that a later step depends on returned no row or an empty field
     /// (NA-10).
     RecipeStepEmpty,
+    /// Exit code 5: KB article exists but has no version in an editable workflow state (KB-PUSH-4).
+    NoEditableVersion,
+    /// Exit code 10: Remote KB record changed since baseline, pull would replace a different
+    /// record, or `--plan` no longer matches (OQ-KB-2).
+    SyncConflict,
+    /// Exit code 11: KB conversion or validation found an error-severity fidelity finding
+    /// not named in `--accept-loss` (OQ-KB-2).
+    FidelityLoss,
+    /// Exit code 2: Wiki or Markdown-type KB article refused on push (KB-EXP-7, KB-EXP-9).
+    KbUnsupportedBody,
+    /// Exit code 2: `kb push` attempted from an `imported` article directory (KB-PUSH-3).
+    KbModeImported,
+    /// Exit code 2: Multiple candidate KB versions or duplicate numbers matched (KB-EXP-2).
+    KbAmbiguousVersion,
+    /// Exit code 2: Directory name, metadata, sync state, or instance identity disagree (KB-LOC-8).
+    KbIdentityMismatch,
+    /// Exit code 2: `original.html` hash disagrees with sync state (NA-KB-17).
+    KbBaselineTampered,
+    /// Exit code 2: Interrupted write left article directory inconsistent (KB-LOC-6).
+    KbInconsistent,
+    /// Exit code 2: Required KB metadata field is missing (KB-PUSH-6).
+    KbRequiredFieldMissing,
+    /// Exit code 2: `.snkb-remote/` is missing or stale on `kb refresh --mark-merged` (KB-CONF-5).
+    KbRefreshStale,
+    /// Exit code 2: `--accept-loss` contained `*` or a `local` finding id (KB-VAL-6).
+    KbAcceptLossInvalid,
+    /// Exit code 2: Path, symlink, or file type violated NA-KB-6 / NA-KB-15.
+    KbUnsafePath,
+    /// Exit code 2: Attachment upload violated type, size, or count rules (NA-KB-20).
+    KbUploadRefused,
+    /// Exit code 2: Pack or push mapping targeted a KB write-denied field (KB-PACK-4).
+    KbFieldDenied,
+    /// Exit code 2: Template class has no pack mapping on push (KB-EXP-6).
+    KbTemplateUnmapped,
+    /// Exit code 2: Template `article.md` markers are missing, duplicated, out of order, or unknown.
+    KbTemplateMarkers,
+    /// Exit code 2: `kb push --write` invoked without `--plan <sha256>` (KB-PUSH-13).
+    KbPlanRequired,
+    /// Exit code 2: `kb push --write` unavailable before P7 (KB-PUSH-15).
+    KbPushWriteUnavailable,
+    /// Exit code 2: Another `sncfr` process holds `.snkb.lock` (KB-LOC-10).
+    KbLocked,
+    /// Exit code 2: Input exceeded a KB-CONV-11 size/depth bound.
+    KbInputTooLarge,
 }
 
 impl ErrorCode {
@@ -52,14 +96,34 @@ impl ErrorCode {
             | Self::InvalidQueryValue
             | Self::PackNotForInstance
             | Self::AmbiguousReference
-            | Self::RecipeStepEmpty => 2,
+            | Self::RecipeStepEmpty
+            | Self::KbUnsupportedBody
+            | Self::KbModeImported
+            | Self::KbAmbiguousVersion
+            | Self::KbIdentityMismatch
+            | Self::KbBaselineTampered
+            | Self::KbInconsistent
+            | Self::KbRequiredFieldMissing
+            | Self::KbRefreshStale
+            | Self::KbAcceptLossInvalid
+            | Self::KbUnsafePath
+            | Self::KbUploadRefused
+            | Self::KbFieldDenied
+            | Self::KbTemplateUnmapped
+            | Self::KbTemplateMarkers
+            | Self::KbPlanRequired
+            | Self::KbPushWriteUnavailable
+            | Self::KbLocked
+            | Self::KbInputTooLarge => 2,
             Self::AuthExpired | Self::AuthRequired => 3,
             Self::AclForbidden => 4,
-            Self::NotFound => 5,
+            Self::NotFound | Self::NoEditableVersion => 5,
             Self::ReadOnlyLocked => 6,
             Self::NetworkOrInstanceError | Self::WriteOutcomeUnknown => 7,
             Self::Unverifiable => 8,
             Self::WriteNotApplied => 9,
+            Self::SyncConflict => 10,
+            Self::FidelityLoss => 11,
         }
     }
 
@@ -82,6 +146,27 @@ impl ErrorCode {
             Self::Unverifiable => "UNVERIFIABLE",
             Self::WriteNotApplied => "WRITE_NOT_APPLIED",
             Self::RecipeStepEmpty => "RECIPE_STEP_EMPTY",
+            Self::NoEditableVersion => "NO_EDITABLE_VERSION",
+            Self::SyncConflict => "SYNC_CONFLICT",
+            Self::FidelityLoss => "FIDELITY_LOSS",
+            Self::KbUnsupportedBody => "KB_UNSUPPORTED_BODY",
+            Self::KbModeImported => "KB_MODE_IMPORTED",
+            Self::KbAmbiguousVersion => "KB_AMBIGUOUS_VERSION",
+            Self::KbIdentityMismatch => "KB_IDENTITY_MISMATCH",
+            Self::KbBaselineTampered => "KB_BASELINE_TAMPERED",
+            Self::KbInconsistent => "KB_INCONSISTENT",
+            Self::KbRequiredFieldMissing => "KB_REQUIRED_FIELD_MISSING",
+            Self::KbRefreshStale => "KB_REFRESH_STALE",
+            Self::KbAcceptLossInvalid => "KB_ACCEPT_LOSS_INVALID",
+            Self::KbUnsafePath => "KB_UNSAFE_PATH",
+            Self::KbUploadRefused => "KB_UPLOAD_REFUSED",
+            Self::KbFieldDenied => "KB_FIELD_DENIED",
+            Self::KbTemplateUnmapped => "KB_TEMPLATE_UNMAPPED",
+            Self::KbTemplateMarkers => "KB_TEMPLATE_MARKERS",
+            Self::KbPlanRequired => "KB_PLAN_REQUIRED",
+            Self::KbPushWriteUnavailable => "KB_PUSH_WRITE_UNAVAILABLE",
+            Self::KbLocked => "KB_LOCKED",
+            Self::KbInputTooLarge => "KB_INPUT_TOO_LARGE",
         }
     }
 }
@@ -201,6 +286,13 @@ pub enum SncfrError {
         status: Option<u16>,
         remediation: Option<String>,
     },
+
+    #[error("{message}")]
+    KbError {
+        code: ErrorCode,
+        message: String,
+        remediation: Option<String>,
+    },
 }
 
 /// Structured error envelope emitted to agents and JSON consumers.
@@ -250,6 +342,7 @@ impl SncfrError {
                 ErrorCode::AclForbidden
             }
             Self::WriteOutcomeUnknown { .. } => ErrorCode::WriteOutcomeUnknown,
+            Self::KbError { code, .. } => *code,
         }
     }
 
@@ -319,6 +412,7 @@ impl SncfrError {
             Self::PackInvalid { pack, .. } => Some(format!(
                 "Fix the listed problems, then check with `sncfr pack validate {pack}`."
             )),
+            Self::KbError { remediation, .. } => remediation.clone(),
         }
     }
 
