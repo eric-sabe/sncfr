@@ -12,7 +12,7 @@ use crate::kb::fsio::{
 use crate::kb::model::{
     AttachmentEntry, LocalHashes, MAX_METADATA_BYTES, Management, ManagementMode, Metadata,
     MissingReason, ReadRestricted, RemoteState, STATE_SCHEMA_VERSION, ServiceNowIdentity,
-    StateFinding, SyncState, sha256_hex,
+    StateFinding, SyncState, UnsupportedBody, sha256_hex,
 };
 use crate::kb::remote::{KbVersionRow, fetch_attachments, resolve_article};
 use crate::kb::validate::map_fsio_error;
@@ -407,15 +407,79 @@ pub async fn pull_resolved_row(
         }
     }
 
-    let conv = html_to_markdown(
-        &raw_body,
-        &HtmlToMdOptions {
-            attachment_map,
-            max_body_bytes: kb.max_body_bytes,
-        },
-    );
-    let article_md = conv.output;
-    let state_findings: Vec<StateFinding> = conv.findings.iter().map(StateFinding::from).collect();
+    // Handle unsupported body types (wiki, markdown: KB-EXP-7, KB-EXP-9).
+    let unsupported_body = match row.article_type.as_str() {
+        "wiki" => {
+            eprintln!(
+                "Unsupported body type: wiki. Exported read-only; kb push will refuse this article."
+            );
+            Some(UnsupportedBody::Wiki)
+        }
+        "markdown" => {
+            eprintln!(
+                "Unsupported body type: markdown. Exported read-only; kb push will refuse this article."
+            );
+            Some(UnsupportedBody::Markdown)
+        }
+        _ => None,
+    };
+
+    // Handle template class field sections (KB-EXP-6) or standard HTML body.
+    let mut all_findings = Vec::new();
+    let article_md_opt: Option<String> = if unsupported_body.is_some() {
+        None
+    } else if row.class.starts_with("kb_template_") {
+        if let Some(tmpl) = kb.templates.get(&row.class) {
+            let mut combined = String::new();
+            for (idx, field) in tmpl.fields.iter().enumerate() {
+                if idx > 0 {
+                    combined.push('\n');
+                }
+                combined.push_str(&format!("<!-- sncfr:field {field} -->\n"));
+                let field_html = row
+                    .extra_fields
+                    .get(field)
+                    .map(String::as_str)
+                    .unwrap_or("");
+                let conv = html_to_markdown(
+                    field_html,
+                    &HtmlToMdOptions {
+                        attachment_map: attachment_map.clone(),
+                        max_body_bytes: kb.max_body_bytes,
+                    },
+                );
+                all_findings.extend(conv.findings);
+                combined.push_str(&conv.output);
+            }
+            Some(combined)
+        } else {
+            eprintln!(
+                "Warning: template class `{}` has no pack entry in [kb.templates]; body fields were not exported as sections.",
+                crate::untrusted::clean(&row.class)
+            );
+            let conv = html_to_markdown(
+                &raw_body,
+                &HtmlToMdOptions {
+                    attachment_map,
+                    max_body_bytes: kb.max_body_bytes,
+                },
+            );
+            all_findings.extend(conv.findings);
+            Some(conv.output)
+        }
+    } else {
+        let conv = html_to_markdown(
+            &raw_body,
+            &HtmlToMdOptions {
+                attachment_map,
+                max_body_bytes: kb.max_body_bytes,
+            },
+        );
+        all_findings.extend(conv.findings);
+        Some(conv.output)
+    };
+
+    let state_findings: Vec<StateFinding> = all_findings.iter().map(StateFinding::from).collect();
     let attachments_count = attachments.len();
 
     let state = SyncState {
@@ -435,13 +499,13 @@ pub async fn pull_resolved_row(
             metadata_sha256: remote_meta_hash.clone(),
         },
         local: LocalHashes {
-            article_sha256: Some(sha256_hex(article_md.as_bytes())),
+            article_sha256: article_md_opt.as_ref().map(|m| sha256_hex(m.as_bytes())),
             metadata_sha256: remote_meta_hash,
         },
         findings: state_findings,
         attachments,
         attachments_unreadable,
-        unsupported_body: None,
+        unsupported_body,
         pending_push: None,
     };
 
@@ -465,12 +529,26 @@ pub async fn pull_resolved_row(
             .write_asset(asset_name, bytes)
             .map_err(map_fsio_error)?;
     }
-    stage
-        .write_top_file("original.html", raw_body.as_bytes(), true)
-        .map_err(map_fsio_error)?;
-    stage
-        .write_top_file("article.md", article_md.as_bytes(), true)
-        .map_err(map_fsio_error)?;
+    match unsupported_body {
+        Some(UnsupportedBody::Wiki) => {
+            stage
+                .write_top_file("original.wiki", raw_body.as_bytes(), true)
+                .map_err(map_fsio_error)?;
+        }
+        Some(UnsupportedBody::Markdown) => {
+            // Until S.1 establishes Markdown-type storage, write metadata & sync state only (KB-EXP-9).
+        }
+        None => {
+            stage
+                .write_top_file("original.html", raw_body.as_bytes(), true)
+                .map_err(map_fsio_error)?;
+            if let Some(md) = &article_md_opt {
+                stage
+                    .write_top_file("article.md", md.as_bytes(), true)
+                    .map_err(map_fsio_error)?;
+            }
+        }
+    }
     stage
         .write_top_file("metadata.yaml", meta_yaml.as_bytes(), true)
         .map_err(map_fsio_error)?;
@@ -516,7 +594,7 @@ pub async fn pull_resolved_row(
         },
         read_restricted: row.read_restricted,
         first_export,
-        findings_count: conv.findings.len(),
+        findings_count: all_findings.len(),
         attachments_count,
     })
 }
@@ -570,4 +648,113 @@ pub async fn execute_kb_pull(
         results.push(pull_single_article(client, target, opts, kb).await?);
     }
     Ok(format_pull_results(&results, fmt).trim_end().to_string())
+}
+
+/// Parses `<!-- sncfr:field <name> -->` sections from a templated `article.md` (KB-EXP-6, CT-KB-36, CT-KB-83).
+///
+/// Requires each pack-listed marker to appear exactly once, in pack order, with no text before
+/// the first marker and no unknown markers.
+pub fn parse_template_sections(
+    md: &str,
+    expected_fields: &[String],
+) -> Result<BTreeMap<String, String>, SncfrError> {
+    let mut sections: Vec<(String, String)> = Vec::new();
+    let mut current_field: Option<String> = None;
+    let mut current_buf = String::new();
+
+    for line in md.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed
+            .strip_prefix("<!--")
+            .and_then(|s| s.strip_suffix("-->"))
+        {
+            let inner = rest.trim();
+            if let Some(name) = inner.strip_prefix("sncfr:field ") {
+                let field_name = name.trim();
+                if let Some(prev) = current_field.take() {
+                    sections.push((prev, current_buf.trim().to_string()));
+                    current_buf.clear();
+                } else if !current_buf.trim().is_empty() {
+                    return Err(SncfrError::KbError {
+                        code: ErrorCode::KbTemplateMarkers,
+                        message: "Text found before the first `<!-- sncfr:field ... -->` marker."
+                            .to_string(),
+                        remediation: Some(
+                            "Move all content under its `<!-- sncfr:field <name> -->` marker."
+                                .to_string(),
+                        ),
+                    });
+                }
+                if !expected_fields.iter().any(|f| f == field_name) {
+                    return Err(SncfrError::KbError {
+                        code: ErrorCode::KbTemplateMarkers,
+                        message: format!(
+                            "Unknown template field marker `sncfr:field {field_name}`."
+                        ),
+                        remediation: None,
+                    });
+                }
+                current_field = Some(field_name.to_string());
+                continue;
+            }
+        }
+        current_buf.push_str(line);
+        current_buf.push('\n');
+    }
+
+    if let Some(prev) = current_field.take() {
+        sections.push((prev, current_buf.trim().to_string()));
+    }
+
+    let seen_order: Vec<&str> = sections.iter().map(|(k, _)| k.as_str()).collect();
+    let expected_order: Vec<&str> = expected_fields.iter().map(String::as_str).collect();
+    if seen_order != expected_order {
+        return Err(SncfrError::KbError {
+            code: ErrorCode::KbTemplateMarkers,
+            message: format!(
+                "Template markers in article.md ({seen_order:?}) do not match pack order ({expected_order:?})."
+            ),
+            remediation: Some(
+                "Ensure every pack-listed `<!-- sncfr:field <name> -->` marker appears once in pack order."
+                    .to_string(),
+            ),
+        });
+    }
+
+    Ok(sections.into_iter().collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// CT-KB-36 / CT-KB-83: Template marker parsing enforces exact set, order, and no leading text.
+    #[test]
+    fn ct_kb_36_template_markers_validation() {
+        let fields = vec!["u_intro".into(), "u_steps".into()];
+        let valid =
+            "<!-- sncfr:field u_intro -->\nHello\n\n<!-- sncfr:field u_steps -->\n1. Step\n";
+        let map = parse_template_sections(valid, &fields).unwrap();
+        assert_eq!(map["u_intro"], "Hello");
+        assert_eq!(map["u_steps"], "1. Step");
+
+        // Out of order
+        let ooo = "<!-- sncfr:field u_steps -->\nA\n<!-- sncfr:field u_intro -->\nB\n";
+        assert_eq!(
+            parse_template_sections(ooo, &fields).unwrap_err().code(),
+            ErrorCode::KbTemplateMarkers
+        );
+        // Unknown marker
+        let unk = "<!-- sncfr:field workflow_state -->\npublished\n";
+        assert_eq!(
+            parse_template_sections(unk, &fields).unwrap_err().code(),
+            ErrorCode::KbTemplateMarkers
+        );
+        // Leading text
+        let lead = "oops\n<!-- sncfr:field u_intro -->\nA\n<!-- sncfr:field u_steps -->\nB\n";
+        assert_eq!(
+            parse_template_sections(lead, &fields).unwrap_err().code(),
+            ErrorCode::KbTemplateMarkers
+        );
+    }
 }
