@@ -698,3 +698,228 @@ async fn adr_0006_version_display_value_and_mtom_forbidden_unknown() {
     );
     assert!(meta.contains("read_restricted: unknown"), "meta:\n{meta}");
 }
+
+/// CT-KB-53, CT-KB-54, CT-KB-55, CT-KB-61, ADR-0006 F-12/F-22/F-23:
+/// Pull published 2.0, edit + add new PNG attachment, dry-run to obtain plan hash, verify wrong
+/// `--plan` exits 10 with zero mutations, then `--write --plan <hash>` uploads PNG (incrementing
+/// draft `sys_mod_count` by +1 per F-23), PATCHes draft 2.01 cleanly, and advances baseline.
+#[tokio::test]
+async fn ct_kb_53_54_55_61_push_write_with_upload_and_f23() {
+    let server = wiremock::MockServer::start().await;
+    support::kb::mount_kb_push_stateful(&server, support::kb::PushMockMode::Success).await;
+
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("knowledge");
+
+    let run = |args: &[&str]| {
+        sncfr_bin()
+            .env("SNCFR_INSTANCE", server.uri())
+            .env("SNCFR_API_KEY", "test-api-key")
+            .env("SNCFR_CONFIG", tmp.path().join("config.toml"))
+            .env("SNCFR_CACHE_DIR", tmp.path().join("cache"))
+            .args(["kb", "--root", root.to_str().unwrap()])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+
+    // 1. Pull published 2.0
+    let pull = run(&["pull", "KB0001234"]);
+    assert_eq!(
+        pull.status.code(),
+        Some(0),
+        "pull stderr: {}",
+        String::from_utf8_lossy(&pull.stderr)
+    );
+
+    // 2. Switch mode to managed, edit article.md, add a new valid PNG asset
+    let meta_path = root.join("KB0001234/metadata.yaml");
+    let meta = std::fs::read_to_string(&meta_path)
+        .unwrap()
+        .replace("mode: imported", "mode: managed");
+    std::fs::write(&meta_path, meta).unwrap();
+
+    std::fs::write(
+        root.join("KB0001234/assets/new-diagram.png"),
+        support::kb::SAMPLE_PNG,
+    )
+    .unwrap();
+    let md_path = root.join("KB0001234/article.md");
+    let mut md = std::fs::read_to_string(&md_path).unwrap();
+    md.push_str("\nUpdated instructions with ![New diagram](assets/new-diagram.png).\n");
+    std::fs::write(&md_path, md).unwrap();
+
+    // 3. Dry-run push -> get plan_hash, zero mutating requests
+    let dry = run(&["push", "KB0001234", "--json"]);
+    assert_eq!(
+        dry.status.code(),
+        Some(0),
+        "dry stderr: {}",
+        String::from_utf8_lossy(&dry.stderr)
+    );
+    let plan: serde_json::Value = serde_json::from_slice(&dry.stdout).unwrap();
+    let plan_hash = plan["plan_hash"].as_str().unwrap().to_string();
+    assert_eq!(plan["target_version"], "2.01");
+
+    // 4. Wrong --plan exits 10 with zero mutating requests (KB-PUSH-13)
+    let bad_plan = run(&["push", "KB0001234", "--write", "--plan", "0000deadbeef"]);
+    assert_eq!(bad_plan.status.code(), Some(10));
+    let reqs_before_write = server.received_requests().await.unwrap();
+    assert!(
+        reqs_before_write.iter().all(|r| r.method == "GET"),
+        "expected zero mutating requests before valid --write"
+    );
+
+    // 5. Live --write --plan <hash>
+    let write = run(&[
+        "push",
+        "KB0001234",
+        "--write",
+        "--plan",
+        &plan_hash,
+        "--json",
+    ]);
+    assert_eq!(
+        write.status.code(),
+        Some(0),
+        "write stderr: {}",
+        String::from_utf8_lossy(&write.stderr)
+    );
+    let res: serde_json::Value = serde_json::from_slice(&write.stdout).unwrap();
+    assert_eq!(res["status"], "draft_saved");
+    assert_eq!(res["draft_sys_id"], support::kb::KB0001234_DRAFT_SYS_ID);
+    assert_eq!(res["draft_version"], "2.01");
+    // 1 (initial) + 1 (POST attachment per F-23) + 1 (PATCH per F-22) = 3
+    assert_eq!(res["sys_mod_count"], 3);
+    assert_eq!(res["uploaded_attachments"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        res["uploaded_attachments"][0]["sys_id"],
+        support::kb::ATT_UPLOADED_SYS_ID
+    );
+
+    // Verify PATCH body contains the real uploaded attachment sys_id and zero pending placeholders
+    let all_reqs = server.received_requests().await.unwrap();
+    let patch_req = all_reqs
+        .iter()
+        .find(|r| r.method == "PATCH")
+        .expect("expected one PATCH request");
+    let patch_body = String::from_utf8_lossy(&patch_req.body);
+    assert!(patch_body.contains(support::kb::ATT_UPLOADED_SYS_ID));
+    assert!(!patch_body.contains("sncfr-pending-attachment"));
+
+    // Verify baseline advanced to draft 2.01
+    let state_raw = std::fs::read_to_string(root.join("KB0001234/.snkb-state.json")).unwrap();
+    let state: serde_json::Value = serde_json::from_str(&state_raw).unwrap();
+    assert_eq!(
+        state["remote"]["sys_id"],
+        support::kb::KB0001234_DRAFT_SYS_ID
+    );
+    assert_eq!(state["remote"]["version"], "2.01");
+    assert_eq!(state["remote"]["sys_mod_count"], 3);
+    assert!(state["pending_push"].is_null());
+}
+
+/// CT-KB-56 & CT-KB-57: Server sanitizer mismatch exits 9 and records `pending_push` without
+/// advancing baseline; concurrent write (+2 mod_count) exits 9 without advancing baseline.
+#[tokio::test]
+async fn ct_kb_56_57_push_write_not_applied_and_concurrent_write() {
+    for mode in [
+        support::kb::PushMockMode::SanitizerStripped,
+        support::kb::PushMockMode::ConcurrentWrite,
+    ] {
+        let server = wiremock::MockServer::start().await;
+        support::kb::mount_kb_push_stateful(&server, mode).await;
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("knowledge");
+
+        let run = |args: &[&str]| {
+            sncfr_bin()
+                .env("SNCFR_INSTANCE", server.uri())
+                .env("SNCFR_API_KEY", "test-api-key")
+                .env("SNCFR_CONFIG", tmp.path().join("config.toml"))
+                .env("SNCFR_CACHE_DIR", tmp.path().join("cache"))
+                .args(["kb", "--root", root.to_str().unwrap()])
+                .args(args)
+                .output()
+                .unwrap()
+        };
+
+        assert_eq!(run(&["pull", "KB0001234"]).status.code(), Some(0));
+        let meta_path = root.join("KB0001234/metadata.yaml");
+        let meta = std::fs::read_to_string(&meta_path)
+            .unwrap()
+            .replace("mode: imported", "mode: managed");
+        std::fs::write(&meta_path, meta).unwrap();
+        let md_path = root.join("KB0001234/article.md");
+        let mut md = std::fs::read_to_string(&md_path).unwrap();
+        md.push_str("\nSmall edit.\n");
+        std::fs::write(&md_path, md).unwrap();
+
+        let dry = run(&["push", "KB0001234", "--json"]);
+        assert_eq!(dry.status.code(), Some(0));
+        let plan: serde_json::Value = serde_json::from_slice(&dry.stdout).unwrap();
+        let plan_hash = plan["plan_hash"].as_str().unwrap().to_string();
+
+        let write = run(&["push", "KB0001234", "--write", "--plan", &plan_hash]);
+        assert_eq!(
+            write.status.code(),
+            Some(9),
+            "mode={mode:?}, stderr={}",
+            String::from_utf8_lossy(&write.stderr)
+        );
+
+        let state_raw = std::fs::read_to_string(root.join("KB0001234/.snkb-state.json")).unwrap();
+        let state: serde_json::Value = serde_json::from_str(&state_raw).unwrap();
+        // Baseline must NOT have advanced to the draft
+        assert_eq!(state["remote"]["sys_id"], support::kb::KB0001234_V2_SYS_ID);
+        if mode == support::kb::PushMockMode::SanitizerStripped {
+            assert_eq!(
+                state["pending_push"]["draft_sys_id"],
+                support::kb::KB0001234_DRAFT_SYS_ID
+            );
+        }
+    }
+}
+
+/// CT-KB-92 (integration): SVG disguised as `.png` is refused with exit 2 and zero mutating requests.
+#[tokio::test]
+async fn ct_kb_92_push_refuses_disguised_svg_zero_mutations() {
+    let server = wiremock::MockServer::start().await;
+    support::kb::mount_kb_push_stateful(&server, support::kb::PushMockMode::Success).await;
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("knowledge");
+
+    let run = |args: &[&str]| {
+        sncfr_bin()
+            .env("SNCFR_INSTANCE", server.uri())
+            .env("SNCFR_API_KEY", "test-api-key")
+            .env("SNCFR_CONFIG", tmp.path().join("config.toml"))
+            .env("SNCFR_CACHE_DIR", tmp.path().join("cache"))
+            .args(["kb", "--root", root.to_str().unwrap()])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+
+    assert_eq!(run(&["pull", "KB0001234"]).status.code(), Some(0));
+    let meta_path = root.join("KB0001234/metadata.yaml");
+    let meta = std::fs::read_to_string(&meta_path)
+        .unwrap()
+        .replace("mode: imported", "mode: managed");
+    std::fs::write(&meta_path, meta).unwrap();
+    std::fs::write(
+        root.join("KB0001234/assets/evil.png"),
+        b"<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>",
+    )
+    .unwrap();
+    let md_path = root.join("KB0001234/article.md");
+    let mut md = std::fs::read_to_string(&md_path).unwrap();
+    md.push_str("\n![Evil](assets/evil.png)\n");
+    std::fs::write(&md_path, md).unwrap();
+
+    let out = run(&["push", "KB0001234"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("KB_UPLOAD_REFUSED"));
+    let reqs = server.received_requests().await.unwrap();
+    assert!(reqs.iter().all(|r| r.method == "GET"));
+}

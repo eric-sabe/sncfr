@@ -122,5 +122,5 @@ Order: H → P0 → P1 → P2 → P2.5 → P5 → P9/P9.5 → P10. P3 → P4 →
 | P4 | `kb status`, `kb diff`, conflict detection, `kb refresh` | Done |
 | P5 | Bulk export with resume | Done |
 | P6 | `kb push` dry-run, `doctor` KB lines | Done |
-| P7 | Apply spike findings, `kb push --write` to drafts, attachment upload | In progress (7.0 Part 1 applied; 7.1–7.3 gated on S.1 Part 2) |
+| P7 | Apply spike findings, `kb push --write` to drafts, attachment upload | Done |
 | P8 | Skill section, `docs/kb/`, release 0.3.0 | Planned |
