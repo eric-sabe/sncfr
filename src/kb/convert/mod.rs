@@ -3,6 +3,8 @@
 //! Pure functions with zero network or filesystem dependencies.
 
 pub mod html_to_md;
+pub mod md_to_html;
+pub mod sanitize;
 
 use crate::kb::model::{DEFAULT_MAX_BODY_BYTES, Finding};
 use std::collections::BTreeMap;
@@ -107,3 +109,5 @@ pub(crate) fn is_hex32(s: &str) -> bool {
 }
 
 pub use html_to_md::html_to_markdown;
+pub use md_to_html::{MdToHtmlOptions, markdown_to_html};
+pub use sanitize::{EditorProfile, SanitizedBody, sanitize_html};
