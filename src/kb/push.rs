@@ -683,18 +683,30 @@ fn yaml_scalar_str(v: &serde_yaml::Value) -> Option<String> {
 fn extract_referenced_assets(md: &str) -> Result<Vec<String>, SncfrError> {
     let mut out = Vec::new();
     let mut rest = md;
-    while let Some(pos) = rest.find("](assets/") {
-        let after = &rest[pos + 2..];
-        let end = after
-            .find([')', ' ', '\t', '\n', '"'])
-            .unwrap_or(after.len());
-        let rel = &after[..end];
+    while let Some((pos, bracketed)) = match (rest.find("](assets/"), rest.find("](<assets/")) {
+        (Some(a), Some(b)) => Some(if b < a { (b, true) } else { (a, false) }),
+        (Some(a), None) => Some((a, false)),
+        (None, Some(b)) => Some((b, true)),
+        (None, None) => None,
+    } {
+        let (rel, consumed) = if bracketed {
+            let after = &rest[pos + 3..];
+            let end = after.find(['>', '\n']).unwrap_or(after.len());
+            let skip = usize::from(after.as_bytes().get(end) == Some(&b'>'));
+            (&after[..end], pos + 3 + end + skip)
+        } else {
+            let after = &rest[pos + 2..];
+            let end = after
+                .find([')', ' ', '\t', '\n', '"'])
+                .unwrap_or(after.len());
+            (&after[..end], pos + 2 + end)
+        };
         // Validate every `assets/` reference immediately against NA-KB-15 (CT-KB-81).
         validate_asset_rel_path(rel).map_err(map_fsio_error)?;
         if !out.iter().any(|s| s == rel) {
             out.push(rel.to_string());
         }
-        rest = &after[end..];
+        rest = &rest[consumed..];
     }
     Ok(out)
 }
@@ -1216,8 +1228,8 @@ pub async fn execute_kb_push(
                 format_uploaded_cleanup_note(&uploaded)
             ),
             remediation: Some(format!(
-                "The draft holds your revision with these changes by ServiceNow. Run `sncfr kb refresh --mark-merged {}` to accept them as the baseline, or edit and push again.",
-                plan.number
+                "The draft holds your revision with these changes by ServiceNow. Run `sncfr kb refresh {}` then `sncfr kb refresh --mark-merged {}` to accept them as the baseline, or edit and push again.",
+                plan.number, plan.number
             )),
         });
     }

@@ -89,7 +89,8 @@ fn exceeds_markdown_nesting_limit(md: &str, limit: usize) -> bool {
     false
 }
 
-/// Scans Markdown image/link destinations starting with `assets/` and resolves them via
+/// Scans Markdown image/link destinations starting with `assets/` (either bare `](assets/...)`
+/// or angle-bracketed `](<assets/...>)` for filenames with spaces) and resolves them via
 /// `opts.attachment_local_to_url` (or records a `local` error finding if missing or unsafe).
 fn resolve_asset_references(
     md: &str,
@@ -100,16 +101,23 @@ fn resolve_asset_references(
     let mut rest = md;
     let mut idx = 0usize;
 
-    while let Some(pos) = rest.find("](assets/") {
+    while let Some((pos, bracketed)) = find_next_asset_ref(rest) {
         out.push_str(&rest[..pos + 2]); // include `](`
-        let after = &rest[pos + 2..];
-        let end = after
-            .find([')', ' ', '\t', '\n', '"'])
-            .unwrap_or(after.len());
-        let target = &after[..end];
+        let (target, consumed) = if bracketed {
+            let after = &rest[pos + 3..]; // after `](<`
+            let end = after.find(['>', '\n']).unwrap_or(after.len());
+            let skip_close = usize::from(after.as_bytes().get(end) == Some(&b'>'));
+            (&after[..end], pos + 3 + end + skip_close)
+        } else {
+            let after = &rest[pos + 2..]; // after `](`
+            let end = after
+                .find([')', ' ', '\t', '\n', '"'])
+                .unwrap_or(after.len());
+            (&after[..end], pos + 2 + end)
+        };
         idx += 1;
 
-        match validate_asset_rel_path(target) {
+        let resolved: &str = match validate_asset_rel_path(target) {
             Err(e) => {
                 findings.push(Finding {
                     id: format!("unsafe-asset:ref.{idx}"),
@@ -117,13 +125,13 @@ fn resolve_asset_references(
                     origin: FindingOrigin::Local,
                     message: format!("unsafe asset path `{target}`: {e}"),
                 });
-                out.push_str(target);
+                target
             }
             Ok(name) => {
                 if let Some(url) = opts.attachment_local_to_url.get(target) {
-                    out.push_str(url);
+                    url.as_str()
                 } else if opts.existing_assets.contains(&name) {
-                    out.push_str(target);
+                    target
                 } else {
                     findings.push(Finding {
                         id: format!("missing-asset:{name}"),
@@ -133,15 +141,41 @@ fn resolve_asset_references(
                             "referenced asset `{target}` is not in the manifest or under assets/"
                         ),
                     });
-                    out.push_str(target);
+                    target
                 }
             }
+        };
+
+        if resolved
+            .chars()
+            .any(|c| c.is_ascii_whitespace() || matches!(c, '(' | ')'))
+        {
+            out.push('<');
+            out.push_str(resolved);
+            out.push('>');
+        } else {
+            out.push_str(resolved);
         }
 
-        rest = &after[end..];
+        rest = &rest[consumed..];
     }
     out.push_str(rest);
     out
+}
+
+fn find_next_asset_ref(s: &str) -> Option<(usize, bool)> {
+    match (s.find("](assets/"), s.find("](<assets/")) {
+        (Some(a), Some(b)) => {
+            if b < a {
+                Some((b, true))
+            } else {
+                Some((a, false))
+            }
+        }
+        (Some(a), None) => Some((a, false)),
+        (None, Some(b)) => Some((b, true)),
+        (None, None) => None,
+    }
 }
 
 #[cfg(test)]
@@ -158,6 +192,55 @@ mod tests {
                 && f.severity == FindingSeverity::Error
                 && f.message.contains("assets/x.png")
         }));
+    }
+
+    #[test]
+    fn spaced_asset_filename_roundtrips_cleanly() {
+        let mut att_to_local = BTreeMap::new();
+        att_to_local.insert(
+            "1a2b0000000000000000000000000001".to_string(),
+            "assets/my network diagram.png".to_string(),
+        );
+        let html = "<p><img src=\"/sys_attachment.do?sys_id=1a2b0000000000000000000000000001\" alt=\"Diagram\"></p>";
+        let conv = crate::kb::convert::html_to_markdown(
+            html,
+            &crate::kb::convert::HtmlToMdOptions {
+                attachment_map: att_to_local,
+                ..Default::default()
+            },
+        );
+        assert!(
+            conv.output
+                .contains("![Diagram](<assets/my network diagram.png>)"),
+            "md: {}",
+            conv.output
+        );
+        assert!(conv.findings.is_empty());
+
+        let mut local_to_url = BTreeMap::new();
+        local_to_url.insert(
+            "assets/my network diagram.png".to_string(),
+            "/sys_attachment.do?sys_id=1a2b0000000000000000000000000001".to_string(),
+        );
+        let rebuilt = markdown_to_html(
+            &conv.output,
+            &MdToHtmlOptions {
+                attachment_local_to_url: local_to_url,
+                ..Default::default()
+            },
+        );
+        assert!(
+            !rebuilt.has_errors(),
+            "unexpected findings: {:?}",
+            rebuilt.findings()
+        );
+        assert!(
+            rebuilt
+                .html()
+                .contains("/sys_attachment.do?sys_id=1a2b0000000000000000000000000001"),
+            "html: {}",
+            rebuilt.html()
+        );
     }
 
     #[test]
