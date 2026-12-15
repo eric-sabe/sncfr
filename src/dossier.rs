@@ -508,7 +508,7 @@ pub async fn assemble_ticket_dossier(
 
     let mut acl_warnings = Vec::new();
 
-    // 3. Decode Activity Stream (`journal`) with graceful 403 inline fallback
+    // 3. Decode Activity Stream (`journal`) with graceful 403 and 200-empty inline fallback
     let activity_stream = if args.no_journal {
         ActivityStreamSection {
             entries: Vec::new(),
@@ -519,10 +519,39 @@ pub async fn assemble_ticket_dossier(
         if sub.is_success() {
             let val: Value = sub.decode_json().unwrap_or_default();
             let entries = parse_journal_entries(&val);
-            ActivityStreamSection {
-                entries,
-                degraded_inline_fallback: false,
-                acl_note: None,
+            if entries.is_empty() {
+                let inline_entries = parse_inline_journal_fallback(&resolved.record);
+                if !inline_entries.is_empty() {
+                    let note = "sys_journal_field returned HTTP 200 with 0 rows while inline journal fields were populated (likely row-level ACLs); fell back to inline journal fields on ticket record.".to_string();
+                    acl_warnings.push(note.clone());
+                    sections.insert(
+                        "journal".to_string(),
+                        SectionStatus {
+                            status: "restricted".to_string(),
+                            detail: Some(
+                                "sys_journal_field returned 0 rows (likely row-level ACL); used inline fallback"
+                                    .to_string(),
+                            ),
+                        },
+                    );
+                    ActivityStreamSection {
+                        entries: inline_entries,
+                        degraded_inline_fallback: true,
+                        acl_note: Some(note),
+                    }
+                } else {
+                    ActivityStreamSection {
+                        entries,
+                        degraded_inline_fallback: false,
+                        acl_note: None,
+                    }
+                }
+            } else {
+                ActivityStreamSection {
+                    entries,
+                    degraded_inline_fallback: false,
+                    acl_note: None,
+                }
             }
         } else if sub.is_forbidden() {
             let note = "sys_journal_field returned 403 Forbidden; fell back to inline journal fields on ticket record.".to_string();
@@ -788,7 +817,7 @@ fn parse_inline_journal_fallback(record: &Value) -> Vec<JournalEntry> {
                     body: trimmed.to_string(),
                 });
             }
-            if !entries.is_empty() {
+            if field == "comments_and_work_notes" && !entries.is_empty() {
                 break;
             }
         }
@@ -1590,6 +1619,190 @@ mod tests {
         assert!(
             !tty.contains("\u{1b}[2J") && !tty.contains("\u{1b}[31m"),
             "{tty}"
+        );
+    }
+
+    #[tokio::test]
+    async fn journal_200_empty_falls_back_to_inline_when_populated() {
+        let server = MockServer::start().await;
+        let ticket_sys_id = "11111111111111111111111111111111";
+        Mock::given(method("GET"))
+            .and(path("/api/now/table/sys_number"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "result": [] })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/now/table/incident"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "result": [{
+                    "sys_id": { "value": ticket_sys_id, "display_value": ticket_sys_id },
+                    "number": { "value": "INC0009001", "display_value": "INC0009001" },
+                    "sys_class_name": { "value": "incident", "display_value": "Incident" },
+                    "short_description": { "value": "VPN tunnel down", "display_value": "VPN tunnel down" },
+                    "work_notes": {
+                        "value": "",
+                        "display_value": "2026-12-15 10:00:00 - Alex Example (Work notes)\nRestarted gateway.\n\n2026-12-15 09:30:00 - Pat Example (Work notes)\nInvestigating outage."
+                    }
+                }]
+            })))
+            .mount(&server)
+            .await;
+
+        let empty_b64 = BASE64_STANDARD.encode(json!({ "result": [] }).to_string());
+        Mock::given(method("POST"))
+            .and(path("/api/now/batch"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "serviced_requests": [
+                    { "id": "journal", "status_code": 200, "body": empty_b64 },
+                    { "id": "child_tasks", "status_code": 200, "body": empty_b64 },
+                    { "id": "approvals", "status_code": 200, "body": empty_b64 },
+                    { "id": "impacted_cis", "status_code": 200, "body": empty_b64 },
+                    { "id": "attachments", "status_code": 200, "body": empty_b64 }
+                ]
+            })))
+            .mount(&server)
+            .await;
+
+        let client = ReadOnlyClient::new(
+            Url::parse(&server.uri()).expect("url"),
+            ClientAuth::ApiKey {
+                header_name: "x-sn-apikey".to_string(),
+                token: "k".to_string(),
+            },
+        )
+        .expect("client");
+        let dir = tempdir().expect("tempdir");
+        let cache = InstanceCache::with_instance_dir(dir.path().to_path_buf());
+        let args = ShowArgs {
+            tickets: vec!["INC0009001".to_string()],
+            all_fields: false,
+            fields: vec![],
+            no_journal: false,
+            no_related: false,
+        };
+
+        let dossier = assemble_ticket_dossier(&client, &cache, &args, "INC0009001")
+            .await
+            .expect("dossier");
+
+        assert!(dossier.activity_stream.degraded_inline_fallback);
+        assert_eq!(dossier.activity_stream.entries.len(), 2);
+        assert_eq!(dossier.activity_stream.entries[0].element, "work_notes");
+        assert!(
+            dossier.activity_stream.entries[0]
+                .body
+                .contains("Restarted gateway.")
+        );
+        let acl_note = dossier
+            .activity_stream
+            .acl_note
+            .as_deref()
+            .expect("acl_note should be set");
+        assert!(acl_note.contains("HTTP 200 with 0 rows"));
+        assert_eq!(dossier.acl_warnings, vec![acl_note.to_string()]);
+        assert_eq!(dossier.sections["journal"].status, "restricted");
+        assert!(dossier.sections["journal"].detail.is_some());
+        assert_eq!(dossier.degraded, vec!["journal".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn journal_200_empty_with_empty_inline_fields_stays_ok() {
+        let server = MockServer::start().await;
+        let ticket_sys_id = "22222222222222222222222222222222";
+        Mock::given(method("GET"))
+            .and(path("/api/now/table/sys_number"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "result": [] })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/now/table/incident"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "result": [{
+                    "sys_id": { "value": ticket_sys_id, "display_value": ticket_sys_id },
+                    "number": { "value": "INC0009002", "display_value": "INC0009002" },
+                    "sys_class_name": { "value": "incident", "display_value": "Incident" },
+                    "short_description": { "value": "New incident", "display_value": "New incident" },
+                    "comments_and_work_notes": { "value": "", "display_value": "" },
+                    "comments": { "value": "", "display_value": "" },
+                    "work_notes": { "value": "", "display_value": "" }
+                }]
+            })))
+            .mount(&server)
+            .await;
+
+        let empty_b64 = BASE64_STANDARD.encode(json!({ "result": [] }).to_string());
+        Mock::given(method("POST"))
+            .and(path("/api/now/batch"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "serviced_requests": [
+                    { "id": "journal", "status_code": 200, "body": empty_b64 },
+                    { "id": "child_tasks", "status_code": 200, "body": empty_b64 },
+                    { "id": "approvals", "status_code": 200, "body": empty_b64 },
+                    { "id": "impacted_cis", "status_code": 200, "body": empty_b64 },
+                    { "id": "attachments", "status_code": 200, "body": empty_b64 }
+                ]
+            })))
+            .mount(&server)
+            .await;
+
+        let client = ReadOnlyClient::new(
+            Url::parse(&server.uri()).expect("url"),
+            ClientAuth::ApiKey {
+                header_name: "x-sn-apikey".to_string(),
+                token: "k".to_string(),
+            },
+        )
+        .expect("client");
+        let dir = tempdir().expect("tempdir");
+        let cache = InstanceCache::with_instance_dir(dir.path().to_path_buf());
+        let args = ShowArgs {
+            tickets: vec!["INC0009002".to_string()],
+            all_fields: false,
+            fields: vec![],
+            no_journal: false,
+            no_related: false,
+        };
+
+        let dossier = assemble_ticket_dossier(&client, &cache, &args, "INC0009002")
+            .await
+            .expect("dossier");
+
+        assert!(!dossier.activity_stream.degraded_inline_fallback);
+        assert!(dossier.activity_stream.entries.is_empty());
+        assert!(dossier.activity_stream.acl_note.is_none());
+        assert!(dossier.acl_warnings.is_empty());
+        assert_eq!(dossier.sections["journal"].status, "ok");
+        assert!(dossier.degraded.is_empty());
+    }
+
+    #[test]
+    fn inline_journal_fallback_collects_both_comments_and_work_notes_without_duplicating_combined()
+    {
+        let split_record = json!({
+            "comments_and_work_notes": { "value": "", "display_value": "" },
+            "comments": { "value": "", "display_value": "Customer reply one" },
+            "work_notes": { "value": "", "display_value": "Internal note one\n\nInternal note two" }
+        });
+        let split_entries = parse_inline_journal_fallback(&split_record);
+        assert_eq!(split_entries.len(), 3);
+        assert_eq!(split_entries[0].element, "comments");
+        assert_eq!(split_entries[0].body, "Customer reply one");
+        assert_eq!(split_entries[1].element, "work_notes");
+        assert_eq!(split_entries[1].body, "Internal note one");
+        assert_eq!(split_entries[2].element, "work_notes");
+        assert_eq!(split_entries[2].body, "Internal note two");
+
+        let combined_record = json!({
+            "comments_and_work_notes": { "value": "", "display_value": "Combined entry one\n\nCombined entry two" },
+            "comments": { "value": "", "display_value": "Combined entry one" },
+            "work_notes": { "value": "", "display_value": "Combined entry two" }
+        });
+        let combined_entries = parse_inline_journal_fallback(&combined_record);
+        assert_eq!(combined_entries.len(), 2);
+        assert!(
+            combined_entries
+                .iter()
+                .all(|e| e.element == "comments_and_work_notes")
         );
     }
 }

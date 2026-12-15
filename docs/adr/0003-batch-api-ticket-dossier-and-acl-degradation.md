@@ -40,3 +40,11 @@ See [`docs/specs/brownfield-instance-support.md`](../specs/brownfield-instance-s
   - Transient failures (5xx, 429, timeout) fall back for that call only.
 - **Every dossier section degrades on its own** on `403`, `404`/invalid table, or **timeout**. The section is annotated, JSON carries `sections.<name>.status` and `degraded[]`, and the command still exits 0. Only a failure to fetch the primary record fails the command.
 - **Per-request timeout** is configurable (`--timeout`, `SNCFR_TIMEOUT`, profile `timeout_secs`; 1–300 s, default 30).
+
+## Amendment (2026-12-15, row-level `sys_journal_field` ACLs)
+
+- On instances with row-level `sys_journal_field` ACLs, ServiceNow returns HTTP `200 OK` with `{"result": []}` instead of `403 Forbidden`, even while the ticket record's inline `comments_and_work_notes`, `comments`, or `work_notes` display values remain readable.
+- When `sys_journal_field` returns `200` with zero rows, `assemble_ticket_dossier` now checks the ticket record's inline journal fields:
+  - If inline entries are present, it uses them (`degraded_inline_fallback: true`), records a single `acl_note` / `acl_warnings` entry, and marks `sections.journal.status = "restricted"` (adding `"journal"` to `degraded[]`).
+  - If both `sys_journal_field` and inline fields are empty, `sections.journal.status` remains `"ok"`.
+- `parse_inline_journal_fallback` breaks early only when `comments_and_work_notes` is populated; otherwise it collects both `comments` and `work_notes` so neither stream is dropped.
