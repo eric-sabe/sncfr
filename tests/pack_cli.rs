@@ -201,3 +201,75 @@ fn pack_show_and_validate_work_without_authentication() {
     assert!(stderr.contains("suffix `work`"), "{stderr}");
     assert!(stderr.contains("profile.pack.toml:5:"), "{stderr}");
 }
+
+#[test]
+fn multi_layer_profile_packs_load_in_order_and_respect_pack_locked() {
+    let dir = tempdir().expect("tempdir");
+    fs::write(
+        dir.path().join("config.toml"),
+        "default_profile = \"dev\"\n\n[profiles.dev]\ninstance = \"https://dev.example.service-now.com\"\npack = [\"org.pack.toml\", \"dev.pack.toml\"]\npack_locked = true\n",
+    )
+    .expect("write config");
+    fs::write(
+        dir.path().join("org.pack.toml"),
+        "schema_version = 1\npack_version = \"1.0\"\nname = \"example-org\"\ninstances = [\"example.service-now.com\", \"dev.example.service-now.com\"]\n[prefixes]\nORG = \"u_org\"\n",
+    )
+    .expect("write org pack");
+    fs::write(
+        dir.path().join("dev.pack.toml"),
+        "schema_version = 1\npack_version = \"1.0-dev\"\nname = \"example-dev\"\ninstances = [\"dev.example.service-now.com\"]\n[prefixes]\nDEV = \"u_dev\"\n",
+    )
+    .expect("write dev pack");
+    fs::write(
+        dir.path().join("override.pack.toml"),
+        OVERRIDE_PACK_WITHOUT_AUTH,
+    )
+    .expect("write override");
+
+    // `pack show --json` loads ootb + both profile layers in order.
+    let out = run(dir.path(), &["--json", "pack", "show"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let shown: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json");
+    assert_eq!(shown["name"], "example-dev");
+    assert_eq!(shown["layers"].as_array().map(Vec::len), Some(3));
+    assert_eq!(shown["layers"][0]["origin"], "ootb");
+    assert_eq!(shown["layers"][1]["name"], "example-org");
+    assert_eq!(shown["layers"][2]["name"], "example-dev");
+    assert_eq!(
+        shown["safety"]["instances"],
+        serde_json::json!(["dev.example.service-now.com"])
+    );
+    assert_eq!(shown["prefixes"]["ORG"]["value"], "u_org");
+    assert_eq!(shown["prefixes"]["DEV"]["value"], "u_dev");
+
+    // `pack_locked = true` still rejects `--pack` and `SNCFR_PACK` overrides.
+    let over = dir.path().join("override.pack.toml");
+    let blocked_flag = run(
+        dir.path(),
+        &[
+            "--pack",
+            over.to_str().expect("utf8"),
+            "--no-interactive",
+            "pack",
+            "show",
+        ],
+    );
+    assert_eq!(blocked_flag.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&blocked_flag.stderr).contains("pack_locked"));
+
+    let blocked_env = Command::new(env!("CARGO_BIN_EXE_sncfr"))
+        .args(["--no-interactive", "pack", "show"])
+        .current_dir(std::env::temp_dir())
+        .env("SNCFR_CONFIG", dir.path().join("config.toml"))
+        .env("SNCFR_CACHE_DIR", dir.path().join("cache"))
+        .env("SNCFR_PACK", &over)
+        .output()
+        .expect("run sncfr");
+    assert_eq!(blocked_env.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&blocked_env.stderr).contains("pack_locked"));
+}

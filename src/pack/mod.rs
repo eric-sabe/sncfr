@@ -8,7 +8,7 @@ use crate::error::SncfrError;
 pub use merged::{MergedPack, PackOrigin, PackSummary, SafetyKeys, Sourced, Workaround};
 pub mod report;
 use schema::{PackFile, SUPPORTED_SCHEMA_VERSION};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 /// The bundled `ootb` pack: the single source of sncfr's built-in defaults (PACK-2).
@@ -68,15 +68,21 @@ pub fn read_pack_file(path: &Path) -> Result<PackFile, SncfrError> {
     }
 }
 
-/// Loads `ootb` ⊕ profile pack ⊕ override pack (ADR-0004).
-pub fn load_layers(profile: Option<&Path>, over: Option<&Path>) -> Result<MergedPack, SncfrError> {
+/// Loads `ootb` ⊕ profile pack(s) in declared order ⊕ override pack (ADR-0004).
+pub fn load_layers(
+    profile_packs: &[PathBuf],
+    over: Option<&Path>,
+) -> Result<MergedPack, SncfrError> {
     let ootb = ootb_file();
-    let profile_file = profile.map(read_pack_file).transpose()?;
+    let mut profile_files: Vec<(PackFile, String)> = Vec::with_capacity(profile_packs.len());
+    for p in profile_packs {
+        profile_files.push((read_pack_file(p)?, p.display().to_string()));
+    }
     let override_file = over.map(read_pack_file).transpose()?;
     let mut layers: Vec<(PackOrigin, &PackFile, Option<String>)> =
         vec![(PackOrigin::Ootb, &ootb, None)];
-    if let (Some(f), Some(p)) = (&profile_file, profile) {
-        layers.push((PackOrigin::Profile, f, Some(p.display().to_string())));
+    for (file, path) in &profile_files {
+        layers.push((PackOrigin::Profile, file, Some(path.clone())));
     }
     if let (Some(f), Some(p)) = (&override_file, over) {
         layers.push((PackOrigin::Override, f, Some(p.display().to_string())));
@@ -367,7 +373,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let missing = dir.path().join("missing.toml");
         assert_eq!(
-            load_layers(Some(&missing), None)
+            load_layers(&[missing], None)
                 .unwrap_err()
                 .code()
                 .exit_code(),
@@ -375,9 +381,118 @@ mod tests {
         );
         let bad = dir.path().join("bad.toml");
         std::fs::write(&bad, format!("{MINIMAL}nope = 1\n")).expect("write");
-        let err = load_layers(Some(&bad), None).unwrap_err();
+        let err = load_layers(&[bad], None).unwrap_err();
         assert_eq!(err.code().as_str(), "PACK_INVALID");
         assert!(err.to_string().contains("bad.toml:4:"), "{err}");
+    }
+
+    #[test]
+    fn multi_layer_profile_packs_merge_in_order_narrow_instances_and_preserve_draft() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base_path = dir.path().join("org.pack.toml");
+        let dev_path = dir.path().join("dev.pack.toml");
+        let foreign_path = dir.path().join("foreign.pack.toml");
+
+        std::fs::write(
+            &base_path,
+            r#"schema_version = 1
+pack_version = "1.0"
+name = "example-org"
+status = "active"
+instances = ["example.service-now.com", "dev.example.service-now.com"]
+
+[prefixes]
+ORG = "u_org_ticket"
+OLD = "u_old_ticket"
+
+[auth]
+allow_credentials_file = false
+
+[limits]
+max_requests_per_minute = 60
+"#,
+        )
+        .expect("write base");
+
+        std::fs::write(
+            &dev_path,
+            r#"schema_version = 1
+pack_version = "1.0-dev"
+name = "example-dev"
+status = "active"
+instances = ["dev.example.service-now.com", "rogue.example.service-now.com"]
+
+[prefixes]
+ORG = "u_dev_org_ticket"
+DEV = "u_dev_ticket"
+
+[limits]
+max_requests_per_minute = 30
+
+[remove]
+prefixes = ["OLD"]
+"#,
+        )
+        .expect("write dev");
+
+        let merged =
+            load_layers(&[base_path.clone(), dev_path.clone()], None).expect("load multi-layer");
+        assert_eq!(merged.layers.len(), 3);
+        assert_eq!(merged.layers[0].origin, PackOrigin::Ootb);
+        assert_eq!(merged.layers[1].origin, PackOrigin::Profile);
+        assert_eq!(merged.layers[1].name, "example-org");
+        assert_eq!(merged.layers[2].origin, PackOrigin::Profile);
+        assert_eq!(merged.layers[2].name, "example-dev");
+        assert_eq!(merged.status, schema::PackStatus::Active);
+
+        // Key replacement & [remove] across profile layers.
+        assert_eq!(merged.prefixes["ORG"].value, "u_dev_org_ticket");
+        assert_eq!(merged.prefixes["DEV"].value, "u_dev_ticket");
+        assert!(!merged.prefixes.contains_key("OLD"));
+
+        // Safety strictest-union: instances narrowed to intersection (widening refused).
+        assert!(merged.binds("dev.example.service-now.com"));
+        assert!(!merged.binds("example.service-now.com"));
+        assert!(!merged.binds("rogue.example.service-now.com"));
+        assert!(!merged.safety.allow_credentials_file);
+        assert_eq!(merged.safety.max_requests_per_minute, Some(30));
+
+        // Disjoint instances -> empty intersection, binds nothing.
+        std::fs::write(
+            &foreign_path,
+            r#"schema_version = 1
+pack_version = "1.0"
+name = "foreign"
+instances = ["other.example.service-now.com"]
+"#,
+        )
+        .expect("write foreign");
+        let empty_inter =
+            load_layers(&[base_path.clone(), foreign_path], None).expect("load disjoint");
+        assert!(!empty_inter.binds("example.service-now.com"));
+        assert!(!empty_inter.binds("other.example.service-now.com"));
+        assert!(
+            empty_inter
+                .safety
+                .instances
+                .as_ref()
+                .is_some_and(std::collections::BTreeSet::is_empty)
+        );
+
+        // Draft strictest-union: draft base + active overlay stays draft.
+        let draft_base = dir.path().join("draft-base.pack.toml");
+        std::fs::write(
+            &draft_base,
+            r#"schema_version = 1
+pack_version = "0.1"
+name = "draft-org"
+status = "draft"
+instances = ["dev.example.service-now.com"]
+"#,
+        )
+        .expect("write draft base");
+        let merged_draft = load_layers(&[draft_base, dev_path], None).expect("load draft + active");
+        assert_eq!(merged_draft.status, schema::PackStatus::Draft);
     }
 
     #[test]

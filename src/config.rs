@@ -53,6 +53,63 @@ fn default_view_table() -> String {
     "task".to_string()
 }
 
+/// Profile `pack` setting in `config.toml`: either a single path string or an ordered non-empty
+/// array of path strings layered over `ootb` (ADR-0004).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum PackConfig {
+    Single(String),
+    Multiple(Vec<String>),
+}
+
+impl PackConfig {
+    /// Returns the configured pack path strings in declared order.
+    pub fn as_slice(&self) -> &[String] {
+        match self {
+            Self::Single(p) => std::slice::from_ref(p),
+            Self::Multiple(paths) => paths.as_slice(),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for PackConfig {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum RawPackConfig {
+            Single(String),
+            Multiple(Vec<String>),
+        }
+
+        match RawPackConfig::deserialize(deserializer)? {
+            RawPackConfig::Single(path) => {
+                if path.trim().is_empty() {
+                    return Err(serde::de::Error::custom(
+                        "`pack` path cannot be empty; omit `pack` or specify a pack file path",
+                    ));
+                }
+                Ok(Self::Single(path))
+            }
+            RawPackConfig::Multiple(paths) => {
+                if paths.is_empty() {
+                    return Err(serde::de::Error::custom(
+                        "`pack` array cannot be empty; omit `pack` or specify at least one pack path",
+                    ));
+                }
+                if paths.iter().any(|p| p.trim().is_empty()) {
+                    return Err(serde::de::Error::custom(
+                        "`pack` array cannot contain an empty path",
+                    ));
+                }
+                Ok(Self::Multiple(paths))
+            }
+        }
+    }
+}
+
 /// Per-instance connection profile (`[profiles.<name>]` in `config.toml`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProfileConfig {
@@ -70,10 +127,10 @@ pub struct ProfileConfig {
     /// Named saved views (`sncfr list @<view>`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub views: BTreeMap<String, SavedView>,
-    /// Instance Pack for this profile (ADR-0004). `~` is expanded; relative paths resolve against
-    /// the directory that contains `config.toml`.
+    /// Instance Pack(s) for this profile (ADR-0004): a single path or an ordered list of paths.
+    /// `~` is expanded; relative paths resolve against the directory that contains `config.toml`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pack: Option<String>,
+    pub pack: Option<PackConfig>,
     /// Forbid `--pack` / `SNCFR_PACK` overrides on this profile.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pack_locked: bool,
@@ -136,8 +193,8 @@ pub struct ResolvedProfile {
     pub read_only_lock_reason: Option<String>,
     /// Saved views available on this profile.
     pub views: BTreeMap<String, SavedView>,
-    /// Resolved path of the profile's Instance Pack, if any.
-    pub pack_path: Option<PathBuf>,
+    /// Resolved paths of the profile's Instance Pack(s) in declared order.
+    pub pack_paths: Vec<PathBuf>,
     /// Whether `--pack` / `SNCFR_PACK` overrides are forbidden on this profile.
     pub pack_locked: bool,
     /// Profile `timeout_secs`, if set.
@@ -404,11 +461,17 @@ impl AppConfig {
                     username: profile_cfg.username.clone(),
                     read_only_lock_reason,
                     views: profile_cfg.views.clone(),
-                    pack_path: profile_cfg
+                    pack_paths: profile_cfg
                         .pack
-                        .as_deref()
-                        .map(resolve_pack_path)
-                        .transpose()?,
+                        .as_ref()
+                        .map(|p| {
+                            p.as_slice()
+                                .iter()
+                                .map(|raw| resolve_pack_path(raw))
+                                .collect::<Result<Vec<_>, _>>()
+                        })
+                        .transpose()?
+                        .unwrap_or_default(),
                     pack_locked: profile_cfg.pack_locked,
                     timeout_secs: profile_cfg.timeout_secs,
                     agent_marker: profile_cfg.agent_marker,
@@ -449,7 +512,7 @@ impl AppConfig {
                 username: None,
                 read_only_lock_reason,
                 views: BTreeMap::new(),
-                pack_path: None,
+                pack_paths: Vec::new(),
                 pack_locked: false,
                 timeout_secs: None,
                 agent_marker: AgentMarkerMode::Auto,
@@ -592,5 +655,50 @@ team-triage = { table = "incident", query = "assignment_group.name=Cloud Platfor
             .expect("resolve new profile with explicit instance");
         assert_eq!(new_resolved.name, "prod");
         assert_eq!(new_resolved.instance_key, "example.service-now.com");
+    }
+
+    #[test]
+    fn pack_config_accepts_single_string_or_array_and_rejects_empty_array() {
+        let dir = tempdir().expect("tempdir");
+
+        // Single string (backwards compatible)
+        let single_path = dir.path().join("single.toml");
+        fs::write(
+            &single_path,
+            "default_profile = \"prod\"\n[profiles.prod]\ninstance = \"https://example.service-now.com\"\npack = \"packs/org.pack.toml\"\n",
+        )
+        .expect("write single");
+        let single_cfg = AppConfig::load_from_path(&single_path).expect("load single");
+        assert_eq!(
+            single_cfg.profiles["prod"].pack,
+            Some(PackConfig::Single("packs/org.pack.toml".to_string()))
+        );
+
+        // Ordered array of paths
+        let multi_path = dir.path().join("multi.toml");
+        fs::write(
+            &multi_path,
+            "default_profile = \"dev\"\n[profiles.dev]\ninstance = \"https://dev.example.service-now.com\"\npack = [\"packs/org.pack.toml\", \"packs/dev.pack.toml\"]\n",
+        )
+        .expect("write multi");
+        let multi_cfg = AppConfig::load_from_path(&multi_path).expect("load multi");
+        assert_eq!(
+            multi_cfg.profiles["dev"].pack,
+            Some(PackConfig::Multiple(vec![
+                "packs/org.pack.toml".to_string(),
+                "packs/dev.pack.toml".to_string(),
+            ]))
+        );
+
+        // Empty array rejected with clear error
+        let empty_path = dir.path().join("empty.toml");
+        fs::write(
+            &empty_path,
+            "default_profile = \"dev\"\n[profiles.dev]\ninstance = \"https://dev.example.service-now.com\"\npack = []\n",
+        )
+        .expect("write empty");
+        let err = AppConfig::load_from_path(&empty_path).unwrap_err();
+        assert_eq!(err.code().exit_code(), 2);
+        assert!(err.to_string().contains("cannot be empty"), "{err}");
     }
 }

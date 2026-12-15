@@ -43,3 +43,9 @@ The facts needed to handle these are specific to one organization. They must not
 - A pack can make `sncfr` stricter but never looser. A wrong, stale, or foreign pack degrades to UNVERIFIABLE or refusal, never to a silent wrong write.
 - Hardcoded defaults are deleted in favor of `ootb.pack.toml`, so each default has one source of truth.
 - Pack authors bootstrap with `sncfr discover`, which writes a `draft` pack. Writes stay blocked until the author reviews it and sets `status = "active"`.
+
+## Amendment (2026-12-15, multi-layer profile packs & `draft` strictest-union)
+
+- **Multi-layer profile `pack` config**: `profiles.<name>.pack` in `config.toml` accepts either a single path string (`pack = "packs/org.pack.toml"`) or an ordered non-empty array of path strings (`pack = ["packs/org.pack.toml", "packs/dev.pack.toml"]`), rejecting an empty array `[]` with a config error. Each path expands `~` and resolves relative to `config.toml`'s parent directory. Layers fold in order: `ootb` ⊕ each profile pack ⊕ optional `--pack` / `SNCFR_PACK` override. `pack_locked = true` continues to forbid `--pack` / `SNCFR_PACK` overrides while loading all profile-declared layers.
+- **`draft` strictest-union**: `status = "draft"` is a strictest-union safety constraint across all non-`ootb` layers. Once any user layer declares `status = "draft"`, a later `status = "active"` layer cannot promote the merged pack to `active`.
+- **Environment narrowing**: Organizations with multiple instances (`prod`, `test`, `dev`) can declare all environment hosts in a shared base pack and narrow `instances` to a single host in an environment overlay; because `instances` merges by intersection, overlays can narrow but never widen the allowed host set.
