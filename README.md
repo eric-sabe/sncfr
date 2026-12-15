@@ -49,10 +49,10 @@ cargo install --git https://github.com/eric-sabe/sncfr.git
 ```
 
 > [!IMPORTANT]
-> Latest release: **0.3.1** (Knowledge Base Markdown Sync `sncfr kb` + row-level `sys_journal_field` ACL inline fallback fix, building on 0.2.0's Instance Packs, fail-closed value checks, post-write checks, `discover`, `triage`, `cmdb lookup`, and recipes). To pin a release tag:
+> Latest release: **0.3.2** (Knowledge Base Markdown Sync `sncfr kb`, multi-layer profile Instance Packs, and row-level `sys_journal_field` ACL inline fallback). To pin a release tag:
 >
 > ```bash
-> cargo install --git https://github.com/eric-sabe/sncfr.git --tag v0.3.1
+> cargo install --git https://github.com/eric-sabe/sncfr.git --tag v0.3.2
 > ```
 >
 > Read [Behavior changes from 0.1.x](#behavior-changes-from-01x) before upgrading from 0.1.x.

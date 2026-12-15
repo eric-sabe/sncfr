@@ -768,7 +768,13 @@ impl MergedPack {
 
         self.name.clone_from(&file.name);
         self.pack_version.clone_from(&file.pack_version);
-        self.status = file.status;
+        // `draft` is a strictest-union safety constraint (ADR-0004): once any non-ootb layer
+        // declares `status = "draft"`, a later `active` layer cannot promote the merged pack.
+        if origin != PackOrigin::Ootb && file.status == PackStatus::Draft {
+            self.status = PackStatus::Draft;
+        } else if origin == PackOrigin::Ootb {
+            self.status = file.status;
+        }
         self.layers.push(LayerInfo {
             origin,
             name: file.name.clone(),

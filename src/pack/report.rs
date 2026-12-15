@@ -95,10 +95,11 @@ fn summary_markdown(pack: &MergedPack) -> String {
     let mut out = format!("## Instance Pack: {}\n\n", summary.headline());
     out.push_str(&format!("- **Layers**: {}\n", summary.layers.join(" → ")));
     out.push_str(&format!("- **Hash**: `{}`\n", pack.hash));
-    let instances = pack.safety.instances.as_ref().map_or_else(
-        || "(any; no user pack declares instances)".to_string(),
-        |s| s.iter().cloned().collect::<Vec<_>>().join(", "),
-    );
+    let instances = match &pack.safety.instances {
+        None => "(any; no user pack declares instances)".to_string(),
+        Some(s) if s.is_empty() => "(none; empty intersection across layers)".to_string(),
+        Some(s) => s.iter().cloned().collect::<Vec<_>>().join(", "),
+    };
     out.push_str(&format!("- **Instances**: {instances}\n"));
     out.push_str(&format!(
         "- **Safety**: credential files {}; agent marker {}; rate limit {}\n",

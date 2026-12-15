@@ -629,7 +629,7 @@ mod tests {
             username: None,
             read_only_lock_reason: None,
             views: std::collections::BTreeMap::new(),
-            pack_path: None,
+            pack_paths: Vec::new(),
             pack_locked: false,
             timeout_secs: None,
             agent_marker: crate::config::AgentMarkerMode::Auto,

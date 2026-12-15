@@ -271,7 +271,7 @@ default_profile = "prod"
 instance = "https://mycompany.service-now.com"
 auth_method = "sso"
 read_only = false # Set to true to hard-block --write on this profile
-pack = "packs/mycompany.pack.toml" # Optional Instance Pack (§7.3); relative to this file's directory
+pack = "packs/mycompany.pack.toml" # Optional Instance Pack (§7.3): single path or ordered array `["packs/org.pack.toml", "packs/dev.pack.toml"]`; relative to this file's directory
 pack_locked = false # Set to true to reject --pack / SNCFR_PACK overrides
 agent_marker = "auto" # "always" applies the pack's agent write marker even interactively (SAFE-8)
 skill_overlay = "skills/mycompany.overlay.md" # Optional SKILL.md overlay (SKILL-1)
@@ -296,8 +296,8 @@ watched = { table = "task", query = "watch_listLIKEjavascript:gs.getUserID()^act
 
 An Instance Pack is a TOML file of per-instance facts. Full schema and semantics: [`docs/specs/brownfield-instance-support.md`](specs/brownfield-instance-support.md) §Pack schema.
 
-- **Layers**: the bundled `ootb` pack (`src/pack/ootb.pack.toml`, the only pack in the binary and the single source of built-in defaults) ⊕ the profile's `pack =` ⊕ `--pack` / `SNCFR_PACK`. Facts replace by key, a user choice set replaces the `ootb` set whole, and `[remove]` deletes keys after its layer is merged.
-- **Safety keys merge as a strictest union**: `allow_credentials_file = false` wins, the first `agent_write_marker` sticks, the lowest `max_requests_per_minute` wins, and `instances` is the intersection. No pack key can clear `read_only`, and user packs cannot set `core.known_free_text`.
+- **Layers**: the bundled `ootb` pack (`src/pack/ootb.pack.toml`, the only pack in the binary and the single source of built-in defaults) ⊕ the profile's `pack =` (a single path string or an ordered non-empty array of path strings, applied in declared order) ⊕ `--pack` / `SNCFR_PACK`. Facts replace by key, a user choice set replaces the `ootb` set whole, and `[remove]` deletes keys after its layer is merged.
+- **Safety keys merge as a strictest union**: `allow_credentials_file = false` wins, `status = "draft"` on any non-`ootb` layer keeps the merged pack in `draft`, the first `agent_write_marker` sticks, the lowest `max_requests_per_minute` wins, and `instances` is the intersection. No pack key can clear `read_only`, and user packs cannot set `core.known_free_text`.
 - **Strict parsing**: unknown keys at any depth, a wrong type, or an unsupported `schema_version` major fail with `PACK_INVALID` (exit `2`), reported as `<file>:<line>:<col>: <message>`.
 - **Load order**: the pack loads before the credential store is chosen on every command.
 - **Identity**: the merged pack has a SHA-256 hash (`sha256:<12 hex>` in human output).

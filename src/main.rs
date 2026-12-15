@@ -482,10 +482,8 @@ fn load_instance_pack(
             ),
         });
     }
-    sncfr::pack::load_layers(
-        profile.and_then(|p| p.pack_path.as_deref()),
-        cli.pack.as_deref(),
-    )
+    let profile_packs: &[std::path::PathBuf] = profile.map_or(&[], |p| p.pack_paths.as_slice());
+    sncfr::pack::load_layers(profile_packs, cli.pack.as_deref())
 }
 
 async fn execute_authenticated_command(
