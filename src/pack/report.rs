@@ -102,8 +102,13 @@ fn summary_markdown(pack: &MergedPack) -> String {
     };
     out.push_str(&format!("- **Instances**: {instances}\n"));
     out.push_str(&format!(
-        "- **Safety**: credential files {}; agent marker {}; rate limit {}\n",
+        "- **Safety**: credential files {}; silent refresh {}; agent marker {}; rate limit {}\n",
         if pack.safety.allow_credentials_file {
+            "allowed"
+        } else {
+            "forbidden"
+        },
+        if pack.safety.allow_silent_refresh {
             "allowed"
         } else {
             "forbidden"

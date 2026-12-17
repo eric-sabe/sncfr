@@ -1,8 +1,9 @@
 use crate::cache::{CachedGroup, CachedIdentity, InstanceCache};
-use crate::cli::{AuthImportArgs, AuthLoginArgs, Cli};
+use crate::cli::{AuthImportArgs, AuthLoginArgs, AuthRefreshArgs, Cli};
 use crate::client::{ClientAuth, ReadOnlyClient, extract_field_display, extract_field_value};
 use crate::config::{
-    AppConfig, AuthMethod, ResolvedProfile, default_config_path, normalize_instance_url,
+    AppConfig, AuthMethod, AutoRefreshMode, ResolvedProfile, default_config_path,
+    normalize_instance_url,
 };
 use crate::error::SncfrError;
 use chrono::{DateTime, Utc};
@@ -899,6 +900,184 @@ pub struct AuthLoginSummary {
     pub browser_executable: String,
     pub profile_dir: String,
     pub has_user_token: bool,
+}
+
+pub const DEFAULT_SILENT_REFRESH_TIMEOUT_SECS: u64 = 15;
+pub const MIN_SILENT_REFRESH_TIMEOUT_SECS: u64 = 5;
+pub const MAX_SILENT_REFRESH_TIMEOUT_SECS: u64 = 60;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthRefreshSummary {
+    pub profile: String,
+    pub instance_url: String,
+    pub refreshed: bool,
+    pub has_user_token: bool,
+    pub method: String,
+}
+
+/// Validates the timeout for `sncfr auth refresh` (default 15 s, bounded `5..=60` s).
+pub fn resolve_silent_refresh_timeout(cli_timeout: Option<u64>) -> Result<Duration, SncfrError> {
+    let secs = cli_timeout.unwrap_or(DEFAULT_SILENT_REFRESH_TIMEOUT_SECS);
+    if !(MIN_SILENT_REFRESH_TIMEOUT_SECS..=MAX_SILENT_REFRESH_TIMEOUT_SECS).contains(&secs) {
+        return Err(SncfrError::InvalidArgs {
+            message: format!(
+                "Silent SSO refresh timeout {secs}s is out of range ({MIN_SILENT_REFRESH_TIMEOUT_SECS}..={MAX_SILENT_REFRESH_TIMEOUT_SECS} seconds)."
+            ),
+            remediation: Some(format!(
+                "Pass `--timeout` between {MIN_SILENT_REFRESH_TIMEOUT_SECS} and {MAX_SILENT_REFRESH_TIMEOUT_SECS}."
+            )),
+        });
+    }
+    Ok(Duration::from_secs(secs))
+}
+
+/// Checks whether the merged Instance Pack permits silent headless SSO refresh (ADR-0001 amendment).
+pub fn check_silent_refresh_allowed() -> Result<(), SncfrError> {
+    check_silent_refresh_allowed_for(crate::pack::active())
+}
+
+/// Testable pack-policy check for `[auth] allow_silent_refresh`.
+pub fn check_silent_refresh_allowed_for(pack: &crate::pack::MergedPack) -> Result<(), SncfrError> {
+    if !pack.safety.allow_silent_refresh {
+        return Err(SncfrError::InvalidArgs {
+            message: "Silent SSO refresh is forbidden by the active Instance Pack (`[auth] allow_silent_refresh = false`).".to_string(),
+            remediation: Some(
+                "Run interactive `sncfr auth login` or `sncfr auth import` instead.".to_string(),
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// Advisory lockfile inside `browser_profile_dir` (`.sncfr-auth.lock`) so concurrent agent
+/// invocations serialize silent browser refreshes instead of colliding on Chromium's `SingletonLock`.
+struct ProfileRefreshLock {
+    lock_path: PathBuf,
+    #[allow(dead_code)]
+    file: fs::File,
+}
+
+impl ProfileRefreshLock {
+    async fn acquire(profile_dir: &Path, timeout: Duration) -> Result<Self, SncfrError> {
+        let lock_path = profile_dir.join(".sncfr-auth.lock");
+        let deadline = Instant::now() + timeout;
+
+        loop {
+            #[cfg(unix)]
+            {
+                use std::os::fd::AsRawFd;
+                let file = fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .create(true)
+                    .truncate(false)
+                    .open(&lock_path)
+                    .map_err(|e| SncfrError::InvalidArgs {
+                        message: format!(
+                            "Failed to open auth refresh lock '{}': {e}",
+                            lock_path.display()
+                        ),
+                        remediation: None,
+                    })?;
+                let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+                if rc == 0 {
+                    return Ok(Self { lock_path, file });
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                if let Ok(file) = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&lock_path)
+                {
+                    return Ok(Self { lock_path, file });
+                }
+            }
+
+            if Instant::now() >= deadline {
+                return Err(SncfrError::AuthExpired {
+                    instance: profile_dir
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("servicenow")
+                        .to_string(),
+                });
+            }
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+    }
+}
+
+impl Drop for ProfileRefreshLock {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            unsafe {
+                libc::flock(self.file.as_raw_fd(), libc::LOCK_UN);
+            }
+        }
+        let _ = fs::remove_file(&self.lock_path);
+    }
+}
+
+/// Lightweight session validity probe against `sys_user` (falling back to `/api/now/ui/user/current_user`).
+async fn probe_session_valid(instance_url: &Url, creds: &StoredCredentials) -> bool {
+    const GUEST_SYS_ID: &str = "5136503cc611227c0183e96598c4f706";
+    let Ok(client) = ReadOnlyClient::new(instance_url.clone(), creds.to_client_auth()) else {
+        return false;
+    };
+    let query = [
+        ("sysparm_query", "sys_id=javascript:gs.getUserID()"),
+        ("sysparm_limit", "1"),
+        ("sysparm_fields", "sys_id,user_name"),
+    ];
+    match client
+        .get_json::<Value>("/api/now/table/sys_user", &query)
+        .await
+    {
+        Ok(resp) => {
+            if let Some(first) = resp
+                .get("result")
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.first())
+                && let Some(sys_id) = extract_field_value(first, "sys_id")
+            {
+                let user_name =
+                    extract_field_value(first, "user_name").unwrap_or_else(|| sys_id.clone());
+                return sys_id != GUEST_SYS_ID && !user_name.eq_ignore_ascii_case("guest");
+            }
+        }
+        Err(SncfrError::AuthExpired { .. } | SncfrError::AuthRequired { .. }) => {
+            return false;
+        }
+        Err(_) => {}
+    }
+
+    if let Ok(ui_resp) = client
+        .get_json::<Value>("/api/now/ui/user/current_user", &[])
+        .await
+    {
+        let res = ui_resp.get("result").unwrap_or(&ui_resp);
+        let sys_id = res
+            .get("user_sys_id")
+            .or_else(|| res.get("sys_id"))
+            .or_else(|| res.get("userID"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        let user_name = res
+            .get("user_name")
+            .or_else(|| res.get("userName"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        return !sys_id.is_empty()
+            && sys_id != GUEST_SYS_ID
+            && !user_name.eq_ignore_ascii_case("guest");
+    }
+    false
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1890,18 +2069,200 @@ pub async fn execute_auth_login(
     })
 }
 
-/// Returns `true` if the current invocation is allowed to auto-launch the isolated Corporate SSO
-/// browser window upon encountering `AuthRequired` or `AuthExpired` (`docs/SPEC.md` Section 3.2).
-pub const fn can_auto_reauth(
+/// Executes `sncfr auth refresh`: silently refreshes an SSO session using `--headless=new` and an
+/// **existing** isolated browser profile created by a prior interactive `sncfr auth login`
+/// (ADR-0001 amendment). Never rewrites `config.toml`.
+pub async fn execute_auth_refresh(
+    cli: &Cli,
+    config: &AppConfig,
+    args: &AuthRefreshArgs,
+    store: &CredentialStore,
+) -> Result<AuthRefreshSummary, SncfrError> {
+    check_silent_refresh_allowed()?;
+    let timeout = resolve_silent_refresh_timeout(cli.timeout)?;
+    let resolved = config.resolve_profile(cli)?;
+    let instance_url_str = resolved
+        .instance_url
+        .as_str()
+        .trim_end_matches('/')
+        .to_string();
+
+    // Precondition 1: profile must use SSO.
+    if !matches!(resolved.auth_method, AuthMethod::Sso) {
+        return Err(SncfrError::AuthRequired {
+            profile: resolved.name,
+        });
+    }
+
+    // Precondition 2: unless `--force`, check if the stored session is already valid before
+    // touching the browser or profile directory.
+    if !args.force
+        && let Some(existing) = store.load(&resolved.instance_key)?
+        && probe_session_valid(&resolved.instance_url, &existing).await
+    {
+        let has_user_token = matches!(
+            &existing.payload,
+            CredentialPayload::SsoSession {
+                user_token: Some(_),
+                ..
+            }
+        );
+        return Ok(AuthRefreshSummary {
+            profile: resolved.name,
+            instance_url: instance_url_str,
+            refreshed: false,
+            has_user_token,
+            method: "silent_cdp".to_string(),
+        });
+    }
+
+    // Precondition 3: isolated browser profile must already exist from a prior interactive login.
+    let profile_dir = browser_profile_dir(&resolved.instance_key)?;
+    if !profile_dir.is_dir() {
+        return Err(SncfrError::AuthRequired {
+            profile: resolved.name,
+        });
+    }
+
+    // Serialize concurrent refresh attempts on the same profile directory.
+    let _lock = ProfileRefreshLock::acquire(&profile_dir, timeout).await?;
+
+    // Re-check stored credentials after acquiring the lock in case another process just refreshed.
+    if !args.force
+        && let Some(existing) = store.load(&resolved.instance_key)?
+        && probe_session_valid(&resolved.instance_url, &existing).await
+    {
+        let has_user_token = matches!(
+            &existing.payload,
+            CredentialPayload::SsoSession {
+                user_token: Some(_),
+                ..
+            }
+        );
+        return Ok(AuthRefreshSummary {
+            profile: resolved.name,
+            instance_url: instance_url_str,
+            refreshed: false,
+            has_user_token,
+            method: "silent_cdp".to_string(),
+        });
+    }
+
+    let browser_exe = discover_managed_browser(args.browser.as_deref())?;
+    cleanup_stale_browser_profile(&profile_dir).await;
+
+    let cdp_port = pick_ephemeral_port()?;
+    let user_data_arg = format!("--user-data-dir={}", profile_dir.display());
+    let debug_port_arg = format!("--remote-debugging-port={cdp_port}");
+
+    crate::debug_log!(
+        "auth",
+        "Spawning headless silent SSO browser: exe='{}' args=['--headless=new', '{}', '{}', '--remote-allow-origins=*', '--no-first-run', '--no-default-browser-check', '{}']",
+        browser_exe.display(),
+        user_data_arg,
+        debug_port_arg,
+        resolved.instance_url.as_str()
+    );
+
+    let mut child = Command::new(&browser_exe)
+        .arg("--headless=new")
+        .arg(&user_data_arg)
+        .arg(&debug_port_arg)
+        .arg("--remote-allow-origins=*")
+        .arg("--no-first-run")
+        .arg("--no-default-browser-check")
+        .arg(resolved.instance_url.as_str())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| SncfrError::NetworkOrInstance {
+            message: format!(
+                "Failed to launch managed browser '{}' for silent refresh: {e}",
+                browser_exe.display()
+            ),
+            status: None,
+            remediation: Some(
+                "Pass `--browser /path/to/chrome` or run interactive `sncfr auth login`."
+                    .to_string(),
+            ),
+        })?;
+
+    let capture_res = capture_session_via_cdp(cdp_port, &resolved.instance_url, timeout).await;
+
+    // Always clean up the child browser process on both success and failure/timeout.
+    let _ = child.kill();
+    let _ = child.wait();
+
+    let (cookie, user_token) = capture_res?;
+    let has_user_token = user_token.is_some();
+
+    let creds = StoredCredentials::new(
+        &instance_url_str,
+        CredentialPayload::SsoSession { cookie, user_token },
+    );
+    store.save(&resolved.instance_key, &creds)?;
+
+    if let Ok(cache) = InstanceCache::for_instance(&resolved.instance_key) {
+        let _ = fs::remove_file(cache.dir().join("identity.json"));
+    }
+
+    Ok(AuthRefreshSummary {
+        profile: resolved.name,
+        instance_url: instance_url_str,
+        refreshed: true,
+        has_user_token,
+        method: "silent_cdp".to_string(),
+    })
+}
+
+/// Returns `true` if the current invocation is allowed to auto-launch the visible interactive
+/// Corporate SSO browser window upon encountering `AuthRequired` or `AuthExpired` (SPEC §3.2).
+///
+/// Always returns `false` when `cli.command.requests_write()` is true (mutation safety invariant)
+/// or when effective `auto_refresh` is `never`.
+pub fn can_auto_reauth(
     cli: &Cli,
     profile: &ResolvedProfile,
     is_stdin_tty: bool,
     is_stdout_tty: bool,
 ) -> bool {
+    if cli.command.requests_write() {
+        return false;
+    }
+    if matches!(
+        cli.effective_auto_refresh(Some(profile)),
+        AutoRefreshMode::Never
+    ) {
+        return false;
+    }
     is_stdin_tty
         && is_stdout_tty
         && !cli.no_interactive
         && matches!(profile.auth_method, AuthMethod::Sso)
+}
+
+/// Returns `true` if the current invocation should attempt a silent headless SSO refresh on
+/// `AuthExpired` (never on `AuthRequired`, never on `--write` commands, and only when the merged
+/// pack allows silent refresh).
+pub fn can_silent_auto_refresh(
+    cli: &Cli,
+    profile: &ResolvedProfile,
+    pack: &crate::pack::MergedPack,
+) -> bool {
+    if cli.command.requests_write() {
+        return false;
+    }
+    if !matches!(profile.auth_method, AuthMethod::Sso) {
+        return false;
+    }
+    if !pack.safety.allow_silent_refresh {
+        return false;
+    }
+    matches!(
+        cli.effective_auto_refresh(Some(profile)),
+        AutoRefreshMode::Silent
+    )
 }
 
 /// Resolves an authenticated [`ReadOnlyClient`] for `profile`, automatically launching [`execute_auth_login`]
@@ -2370,5 +2731,151 @@ mod tests {
             Cli::try_parse_from(["sncfr", "--no-interactive", "list", "--instance", "example"])
                 .expect("cli no-interactive");
         assert!(!can_auto_reauth(&non_interactive_cli, &profile, true, true));
+
+        // Mutation safety invariant: `--write` commands must NEVER auto-reauth or silent-refresh.
+        let write_cli = Cli::try_parse_from([
+            "sncfr",
+            "--auto-refresh",
+            "silent",
+            "note",
+            "INC0001234",
+            "hello",
+            "--write",
+            "--instance",
+            "example",
+        ])
+        .expect("write cli");
+        assert!(!can_auto_reauth(&write_cli, &profile, true, true));
+        assert!(!can_silent_auto_refresh(
+            &write_cli,
+            &profile,
+            &crate::pack::ootb_merged()
+        ));
+
+        // Read-only command with `--auto-refresh silent` allowed when pack allows it,
+        // refused when pack sets `allow_silent_refresh = false`.
+        let silent_read_cli = Cli::try_parse_from([
+            "sncfr",
+            "--no-interactive",
+            "--auto-refresh",
+            "silent",
+            "list",
+            "--instance",
+            "example",
+        ])
+        .expect("silent read cli");
+        let ootb = crate::pack::ootb_merged();
+        assert!(can_silent_auto_refresh(&silent_read_cli, &profile, &ootb));
+
+        let mut restricted_pack = ootb;
+        restricted_pack.safety.allow_silent_refresh = false;
+        assert!(!can_silent_auto_refresh(
+            &silent_read_cli,
+            &profile,
+            &restricted_pack
+        ));
+        let err = check_silent_refresh_allowed_for(&restricted_pack).unwrap_err();
+        assert_eq!(err.code().exit_code(), 2);
+    }
+
+    #[test]
+    fn silent_refresh_timeout_validation() {
+        assert_eq!(
+            resolve_silent_refresh_timeout(None).expect("default"),
+            Duration::from_secs(15)
+        );
+        assert_eq!(
+            resolve_silent_refresh_timeout(Some(5)).expect("min"),
+            Duration::from_secs(5)
+        );
+        assert_eq!(
+            resolve_silent_refresh_timeout(Some(60)).expect("max"),
+            Duration::from_secs(60)
+        );
+        assert_eq!(
+            resolve_silent_refresh_timeout(Some(4))
+                .unwrap_err()
+                .code()
+                .exit_code(),
+            2
+        );
+        assert_eq!(
+            resolve_silent_refresh_timeout(Some(61))
+                .unwrap_err()
+                .code()
+                .exit_code(),
+            2
+        );
+    }
+
+    #[tokio::test]
+    async fn execute_auth_refresh_refuses_missing_profile_dir_and_leaves_config_untouched() {
+        use clap::Parser;
+
+        let dir = tempdir().expect("tempdir");
+        let cfg_path = dir.path().join("config.toml");
+        let orig_cfg = "default_profile = \"prod\"\n\n[profiles.prod]\ninstance = \"https://missing-profile-dir-test.example.service-now.com\"\n";
+        fs::write(&cfg_path, orig_cfg).expect("write config");
+        let cfg = AppConfig::load_from_path(&cfg_path).expect("load config");
+        let store = CredentialStore::File(dir.path().join("creds.json"));
+        let cli = Cli::try_parse_from(["sncfr", "auth", "refresh", "--force"]).expect("cli");
+
+        let err = execute_auth_refresh(
+            &cli,
+            &cfg,
+            &AuthRefreshArgs {
+                browser: None,
+                force: true,
+            },
+            &store,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code().exit_code(), 3);
+        assert!(matches!(err, SncfrError::AuthRequired { .. }));
+        // Verify config.toml was never rewritten.
+        assert_eq!(fs::read_to_string(&cfg_path).expect("read cfg"), orig_cfg);
+    }
+
+    #[tokio::test]
+    async fn cdp_silent_refresh_fails_fast_on_login_redirect_timeout() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener as AsyncTcpListener;
+
+        let http_listener = AsyncTcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind http");
+        let cdp_port = http_listener.local_addr().expect("http addr").port();
+
+        tokio::spawn(async move {
+            for _ in 0..10 {
+                if let Ok((mut socket, _)) = http_listener.accept().await {
+                    let mut buf = [0u8; 1024];
+                    let _ = socket.read(&mut buf).await;
+                    let body = serde_json::to_string(&json!([
+                        {
+                            "type": "page",
+                            "url": "https://idp.example.com/oauth2/authorize?mfa=required",
+                            "webSocketDebuggerUrl": "ws://127.0.0.1:1/devtools/page/1"
+                        }
+                    ]))
+                    .expect("json list");
+                    let http_resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = socket.write_all(http_resp.as_bytes()).await;
+                }
+            }
+        });
+
+        let instance_url =
+            Url::parse("https://example.service-now.com").expect("parse instance url");
+        let err = capture_session_via_cdp(cdp_port, &instance_url, Duration::from_millis(600))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code().exit_code(), 3);
+        assert!(matches!(err, SncfrError::AuthExpired { .. }));
     }
 }

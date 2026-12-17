@@ -102,6 +102,8 @@ pub struct LimitsSection {
 pub struct AuthSection {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_credentials_file: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_silent_refresh: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
