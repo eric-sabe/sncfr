@@ -1,14 +1,15 @@
 use clap::Parser;
 use comfy_table::{ContentArrangement, Table, presets::UTF8_FULL_CONDENSED};
 use sncfr::auth::{
-    AuthImportSummary, AuthLoginSummary, AuthLogoutSummary, AuthStatusSummary, CredentialStore,
-    can_auto_reauth, execute_auth_import, execute_auth_login, execute_auth_logout,
-    execute_auth_status, resolve_authenticated_client,
+    AuthImportSummary, AuthLoginSummary, AuthLogoutSummary, AuthRefreshSummary, AuthStatusSummary,
+    CredentialStore, can_auto_reauth, check_silent_refresh_allowed, execute_auth_import,
+    execute_auth_login, execute_auth_logout, execute_auth_refresh, execute_auth_status,
+    resolve_authenticated_client,
 };
 use sncfr::cache::InstanceCache;
 use sncfr::cli::{
-    ApprovalCommands, AuthCommands, AuthLoginArgs, CatalogCommands, Cli, Commands, KbCommands,
-    PackCommands, SkillCommands,
+    ApprovalCommands, AuthCommands, AuthLoginArgs, AuthRefreshArgs, CatalogCommands, Cli, Commands,
+    KbCommands, PackCommands, SkillCommands,
 };
 use sncfr::client::{ReadOnlyClient, WritePermit};
 use sncfr::config::{AppConfig, ResolvedProfile};
@@ -220,6 +221,25 @@ async fn main() -> ExitCode {
                 }
             }
         }
+        Commands::Auth(AuthCommands::Refresh(args)) => {
+            let store = match CredentialStore::default_store() {
+                Ok(store) => store,
+                Err(err) => {
+                    eprintln!("{}", format_error(&err, output_format, is_stderr_tty));
+                    return err.exit_code();
+                }
+            };
+            match execute_auth_refresh(&cli, &config, args, &store).await {
+                Ok(summary) => {
+                    render_auth_refresh(&summary, resolved_output);
+                    return ExitCode::SUCCESS;
+                }
+                Err(err) => {
+                    eprintln!("{}", format_error(&err, output_format, is_stderr_tty));
+                    return err.exit_code();
+                }
+            }
+        }
         Commands::Auth(AuthCommands::Import(args)) => {
             let store = match CredentialStore::default_store() {
                 Ok(store) => store,
@@ -406,22 +426,60 @@ async fn main() -> ExitCode {
     )
     .await;
 
+    // Mutation safety invariant (ADR-0001 amendment): never auto-refresh and retry a mutating
+    // command (`--write`) after an HTTP request may have been sent; fail closed with exit 3.
     if matches!(result, Err(SncfrError::AuthExpired { .. }))
+        && !cli.command.requests_write()
         && let Ok(profile) = config.resolve_profile(&cli)
-        && can_auto_reauth(&cli, &profile, is_stdin_tty, is_stdout_tty)
         && let Ok(store) = CredentialStore::default_store()
     {
-        eprintln!(
-            "ServiceNow session expired for '{}'; launching isolated SSO browser window...",
-            profile.instance_url
-        );
-        let login_args = AuthLoginArgs {
-            browser: None,
-            timeout_secs: 180,
-        };
-        if execute_auth_login(&cli, &mut config, &login_args, &store)
-            .await
-            .is_ok()
+        let mode = cli.effective_auto_refresh(Some(&profile));
+        let mut refreshed = false;
+
+        if mode == sncfr::config::AutoRefreshMode::Silent
+            && matches!(profile.auth_method, sncfr::config::AuthMethod::Sso)
+        {
+            if let Err(policy_err) = check_silent_refresh_allowed() {
+                eprintln!(
+                    "{}",
+                    format_error(&policy_err, output_format, is_stderr_tty)
+                );
+                return policy_err.exit_code();
+            }
+            eprintln!(
+                "ServiceNow session expired for '{}'; attempting silent headless SSO refresh...",
+                profile.instance_url
+            );
+            let refresh_args = AuthRefreshArgs {
+                browser: None,
+                force: true,
+            };
+            if execute_auth_refresh(&cli, &config, &refresh_args, &store)
+                .await
+                .is_ok()
+            {
+                refreshed = true;
+            }
+        }
+
+        if !refreshed && can_auto_reauth(&cli, &profile, is_stdin_tty, is_stdout_tty) {
+            eprintln!(
+                "ServiceNow session expired for '{}'; launching isolated SSO browser window...",
+                profile.instance_url
+            );
+            let login_args = AuthLoginArgs {
+                browser: None,
+                timeout_secs: 180,
+            };
+            if execute_auth_login(&cli, &mut config, &login_args, &store)
+                .await
+                .is_ok()
+            {
+                refreshed = true;
+            }
+        }
+
+        if refreshed
             && let Ok((_, retry_permit)) = validate_invocation(&cli, Some(&profile), is_stdout_tty)
         {
             result = execute_authenticated_command(
@@ -865,6 +923,48 @@ fn render_auth_login(summary: &AuthLoginSummary, format: ResolvedOutputFormat) {
                     "missing"
                 }
             );
+        }
+    }
+}
+
+fn render_auth_refresh(summary: &AuthRefreshSummary, format: ResolvedOutputFormat) {
+    match format {
+        ResolvedOutputFormat::Json => {
+            if let Ok(json) = serde_json::to_string_pretty(summary) {
+                println!("{json}");
+            }
+        }
+        ResolvedOutputFormat::Yaml => {
+            if let Ok(yaml) = serde_yaml::to_string(summary) {
+                print!("{yaml}");
+            }
+        }
+        _ => {
+            if summary.refreshed {
+                println!(
+                    "Refreshed Corporate SSO session for profile '{}' ({}) [method: {}, X-UserToken: {}]",
+                    summary.profile,
+                    summary.instance_url,
+                    summary.method,
+                    if summary.has_user_token {
+                        "present"
+                    } else {
+                        "missing"
+                    }
+                );
+            } else {
+                println!(
+                    "Corporate SSO session for profile '{}' ({}) is already valid [method: {}, X-UserToken: {}]",
+                    summary.profile,
+                    summary.instance_url,
+                    summary.method,
+                    if summary.has_user_token {
+                        "present"
+                    } else {
+                        "missing"
+                    }
+                );
+            }
         }
     }
 }

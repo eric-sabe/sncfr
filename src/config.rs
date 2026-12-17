@@ -53,6 +53,34 @@ fn default_view_table() -> String {
     "task".to_string()
 }
 
+/// Automatic SSO session refresh policy on `AUTH_EXPIRED` (ADR-0001 amendment, SPEC §3.2).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum AutoRefreshMode {
+    /// Never auto-launch any browser on `AuthRequired` or `AuthExpired`, even in a TTY.
+    Never,
+    /// Interactive TTY auto-reauth only (`is_stdin_tty && is_stdout_tty && !no_interactive`).
+    #[default]
+    Interactive,
+    /// Attempt one bounded headless (`--headless=new`) refresh on `AuthExpired` using the
+    /// existing isolated browser profile, even when `!isatty` or `--no-interactive`.
+    Silent,
+}
+
+impl AutoRefreshMode {
+    pub const fn is_interactive(&self) -> bool {
+        matches!(self, Self::Interactive)
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Never => "never",
+            Self::Interactive => "interactive",
+            Self::Silent => "silent",
+        }
+    }
+}
+
 /// Profile `pack` setting in `config.toml`: either a single path string or an ordered non-empty
 /// array of path strings layered over `ootb` (ADR-0004).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -118,6 +146,9 @@ pub struct ProfileConfig {
     /// Authentication method (defaults to `sso`).
     #[serde(default)]
     pub auth_method: AuthMethod,
+    /// Automatic SSO session refresh policy (`never | interactive | silent`; default `interactive`).
+    #[serde(default, skip_serializing_if = "AutoRefreshMode::is_interactive")]
+    pub auto_refresh: AutoRefreshMode,
     /// Optional username hint for `basic` auth.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
@@ -187,6 +218,8 @@ pub struct ResolvedProfile {
     pub instance_key: String,
     /// Authentication method to use.
     pub auth_method: AuthMethod,
+    /// Effective profile `auto_refresh` policy (`never | interactive | silent`).
+    pub auto_refresh: AutoRefreshMode,
     /// Optional username for Basic auth.
     pub username: Option<String>,
     /// Whether mutations (`--write`) are hard-locked for this invocation, and why.
@@ -458,6 +491,7 @@ impl AppConfig {
                     instance_url,
                     instance_key,
                     auth_method: profile_cfg.auth_method,
+                    auto_refresh: profile_cfg.auto_refresh,
                     username: profile_cfg.username.clone(),
                     read_only_lock_reason,
                     views: profile_cfg.views.clone(),
@@ -509,6 +543,7 @@ impl AppConfig {
                 instance_url,
                 instance_key,
                 auth_method: AuthMethod::Sso,
+                auto_refresh: AutoRefreshMode::Interactive,
                 username: None,
                 read_only_lock_reason,
                 views: BTreeMap::new(),
@@ -700,5 +735,72 @@ team-triage = { table = "incident", query = "assignment_group.name=Cloud Platfor
         let err = AppConfig::load_from_path(&empty_path).unwrap_err();
         assert_eq!(err.code().exit_code(), 2);
         assert!(err.to_string().contains("cannot be empty"), "{err}");
+    }
+
+    #[test]
+    fn auto_refresh_mode_parsing_and_cli_precedence() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("config.toml");
+        fs::write(
+            &path,
+            r#"default_profile = "agent"
+
+[profiles.agent]
+instance = "https://example.service-now.com"
+auto_refresh = "silent"
+
+[profiles.locked]
+instance = "https://example.service-now.com"
+auto_refresh = "never"
+
+[profiles.default_mode]
+instance = "https://example.service-now.com"
+"#,
+        )
+        .expect("write config");
+
+        let cfg = AppConfig::load_from_path(&path).expect("load config");
+        assert_eq!(cfg.profiles["agent"].auto_refresh, AutoRefreshMode::Silent);
+        assert_eq!(cfg.profiles["locked"].auto_refresh, AutoRefreshMode::Never);
+        assert_eq!(
+            cfg.profiles["default_mode"].auto_refresh,
+            AutoRefreshMode::Interactive
+        );
+
+        // Profile default applies when CLI flags are omitted
+        let cli_default = Cli::try_parse_from(["sncfr", "list"]).expect("cli");
+        let prof_agent = cfg.resolve_profile(&cli_default).expect("resolve agent");
+        assert_eq!(
+            cli_default.effective_auto_refresh(Some(&prof_agent)),
+            AutoRefreshMode::Silent
+        );
+
+        // `--auto-refresh` overrides profile
+        let cli_override =
+            Cli::try_parse_from(["sncfr", "--auto-refresh", "interactive", "list"]).expect("cli");
+        assert_eq!(
+            cli_override.effective_auto_refresh(Some(&prof_agent)),
+            AutoRefreshMode::Interactive
+        );
+
+        // `--no-auto-refresh` takes highest precedence
+        let cli_no = Cli::try_parse_from([
+            "sncfr",
+            "--auto-refresh",
+            "silent",
+            "--no-auto-refresh",
+            "list",
+        ])
+        .expect("cli");
+        assert_eq!(
+            cli_no.effective_auto_refresh(Some(&prof_agent)),
+            AutoRefreshMode::Never
+        );
+
+        // `auth refresh --timeout 20 --force` parses cleanly via global `--timeout`
+        let cli_refresh =
+            Cli::try_parse_from(["sncfr", "auth", "refresh", "--timeout", "20", "--force"])
+                .expect("cli auth refresh");
+        assert_eq!(cli_refresh.timeout, Some(20));
     }
 }

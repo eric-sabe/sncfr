@@ -50,12 +50,19 @@ pub struct CoreDefaults {
     pub table_aliases: BTreeMap<String, String>,
 }
 
+fn is_true(v: &bool) -> bool {
+    *v
+}
+
 /// Safety-relevant keys, merged as the strictest union of every layer (ADR-0004, NA-4): a later
 /// layer can never loosen what an earlier one set.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SafetyKeys {
     /// `false` if any layer sets `auth.allow_credentials_file = false`.
     pub allow_credentials_file: bool,
+    /// `false` if any layer sets `auth.allow_silent_refresh = false` (ADR-0001 amendment).
+    #[serde(skip_serializing_if = "is_true")]
+    pub allow_silent_refresh: bool,
     /// The first layer that defines `audit.agent_write_marker` wins; later layers cannot remove it.
     pub agent_write_marker: Option<String>,
     /// The lowest `limits.max_requests_per_minute` of any layer.
@@ -69,6 +76,7 @@ impl Default for SafetyKeys {
     fn default() -> Self {
         Self {
             allow_credentials_file: true,
+            allow_silent_refresh: true,
             agent_write_marker: None,
             max_requests_per_minute: None,
             instances: None,
@@ -570,6 +578,9 @@ impl MergedPack {
         if file.auth.as_ref().and_then(|a| a.allow_credentials_file) == Some(false) {
             s.allow_credentials_file = false;
         }
+        if file.auth.as_ref().and_then(|a| a.allow_silent_refresh) == Some(false) {
+            s.allow_silent_refresh = false;
+        }
         if s.agent_write_marker.is_none() {
             s.agent_write_marker = file
                 .audit
@@ -663,9 +674,11 @@ impl MergedPack {
                 .map(|rpm| LimitsSection {
                     max_requests_per_minute: Some(rpm),
                 }),
-            auth: (!self.safety.allow_credentials_file).then_some(AuthSection {
-                allow_credentials_file: Some(false),
-            }),
+            auth: (!self.safety.allow_credentials_file || !self.safety.allow_silent_refresh)
+                .then_some(AuthSection {
+                    allow_credentials_file: (!self.safety.allow_credentials_file).then_some(false),
+                    allow_silent_refresh: (!self.safety.allow_silent_refresh).then_some(false),
+                }),
             doctor: (!self.doctor_absent_tables_ok.is_empty()).then(|| DoctorSection {
                 extra_probe_tables: Vec::new(),
                 absent_tables_ok: self.doctor_absent_tables_ok.clone(),

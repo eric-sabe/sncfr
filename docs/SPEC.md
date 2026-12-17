@@ -43,6 +43,10 @@ ServiceNow's official CLI offerings fail the everyday user and AI agent use case
      - Locates the system's managed Chromium-based browser (preferring the OS default browser among Edge, Chrome, Brave, and Arc, or `--browser <edge|chrome|brave|arc|/path/to/exe>`) and launches an isolated `--app=https://<instance>.service-now.com` window connected via Chrome DevTools Protocol (CDP) using a dedicated profile directory (`~/.local/share/sncfr/browser-profile/<instance>`).
      - Waits for the user to complete SSO/MFA and verifies that a real non-guest user session (`NOW.user.name` / `/api/now/ui/user/current_user` != `guest`) and `window.g_ck` are active.
      - Extracts all domain cookies via CDP `Network.getCookies` and `window.g_ck` via `Runtime.evaluate`, closes the window automatically, and stores the encrypted session bundle in the OS Keychain (`keyring`).
+   - **`sncfr auth refresh [--browser PATH] [--timeout SECS] [--force]`**:
+     - Headless (`--headless=new`) silent SSO refresh using an **existing** isolated browser profile created by a prior interactive `sncfr auth login` (default timeout 15 s, bounded 5–60 s; ADR-0001 amendment).
+     - Unless `--force` is set, probes the stored session first and exits `0` (`refreshed: false`) without launching Chromium if already valid. Fails fast with exit `3` if the profile is not `sso` or the isolated browser profile directory does not exist, and exits `2` if the merged Instance Pack sets `[auth] allow_silent_refresh = false`.
+     - Serializes concurrent refresh attempts via `.sncfr-auth.lock` inside the browser profile directory, re-checks stored credentials after acquiring the lock, always terminates Chromium on completion or timeout, and never rewrites `config.toml`.
 2. **Headless / Manual Session Import (`sncfr auth import`)**:
    - Accepts a "Copy as cURL" command from browser DevTools, raw `Cookie` + `X-UserToken` values via stdin or `--file`, explicit `--cookie` / `--user-token` flags, or environment variables (`SNCFR_COOKIE`, `SNCFR_USER_TOKEN`) for remote/SSH/container environments. If only a session `Cookie` is provided, `sncfr auth import` automatically attempts to fetch `window.g_ck` (`X-UserToken`) from `/now/nav/ui/home` or `/navpage.do`.
    - In headless/container environments without an OS Keychain daemon, setting `SNCFR_CREDENTIALS_FILE=/path/to/creds.json` stores credentials in a `0600`-permissioned file store. An Instance Pack with `[auth] allow_credentials_file = false` makes every command exit `2` before that file is opened (ADR-0001 amendment, §7.3).
@@ -52,9 +56,11 @@ ServiceNow's official CLI offerings fail the everyday user and AI agent use case
 ### 3.2 Session Expiry & Re-Authentication
 
 - **Per-API-family 401s (CAP-4)**: a `401` (or login page) from a non-Table API family (`/api/sn_sc/*`, `/api/sn_chg_rest/*`) triggers one fresh Table API probe (`GET /api/now/table/sys_user?sysparm_limit=1`) sent after that 401. If the probe returns JSON 2xx, the account just isn't authorized for that family: exit `4` `ACL_FORBIDDEN` (`ApiFamilyUnauthorized`), with no re-auth prompt, and `catalog_api = unauthorized` recorded for `sn_sc`. A probe 401, redirect, or HTML login page is a real expiry and handled as below. The probe is never cached, so a session that expires mid-run is never masked.
-- When an API call returns `401 Unauthorized` or an invalid session redirect:
-  - **Interactive TTY (`stdin` and `stdout` are TTYs)**: Automatically launches the isolated SSO `--app` window (which often completes hands-free via persisted IdP cookies in the isolated profile) and retries the original command.
-  - **Non-Interactive / Agent Mode (`!isatty` or `--no-interactive`)**: Fails fast with exit code `3` (`AUTH_EXPIRED`) and outputs a structured error instructing the caller to run `sncfr auth login`.
+- When an API call returns `401 Unauthorized` or an invalid session redirect, behavior follows the effective `auto_refresh` policy (`--auto-refresh` / `--no-auto-refresh` / `SNCFR_AUTO_REFRESH` / profile `auto_refresh`, default `interactive`):
+  - **`interactive` (default)**: In an interactive TTY (`stdin` and `stdout` are TTYs and `--no-interactive` is not set), automatically launches the isolated SSO `--app` window and retries a read-only command once. In non-interactive / agent mode (`!isatty` or `--no-interactive`), fails fast with exit code `3` (`AUTH_EXPIRED`) and outputs a structured remediation hint (`sncfr auth refresh` or `sncfr auth login`).
+  - **`silent`**: On `AuthExpired` (never on missing `AuthRequired`), even when `!isatty` or `--no-interactive`, attempts one bounded silent headless refresh via the existing isolated browser profile and retries a **read-only** command once (refused with exit `2` when the merged pack sets `[auth] allow_silent_refresh = false`). If silent refresh fails (e.g., MFA required) and an interactive TTY is available without `--no-interactive`, falls back to the visible `--app` login window.
+  - **`never`**: Never auto-launches any browser on `AuthRequired` or `AuthExpired`, even in a TTY.
+  - **Mutation safety invariant**: `sncfr` never auto-refreshes and retries a mutating command (`--write`); on `AuthExpired` during a write command, it fails closed with exit `3` so no mutation is ever double-submitted.
 
 ### 3.3 Capability Probe (`sncfr auth status` & `sncfr doctor`)
 
@@ -106,6 +112,7 @@ All subcommands accept the following global flags:
 - `--output <auto|md|json|yaml|table>` (`-o`, env `SNCFR_OUTPUT`, default `auto`): Output format mode.
 - `--json`: Shorthand for `--output json`.
 - `--no-interactive`: Never prompt or auto-launch interactive SSO browser windows.
+- `--auto-refresh <never|interactive|silent>` (env `SNCFR_AUTO_REFRESH`, profile `auto_refresh`, default `interactive`): Control automatic SSO session refresh on `AUTH_EXPIRED` (§3.2). `--no-auto-refresh` is shorthand for `--auto-refresh never`.
 - `--read-only` (env `SNCFR_READ_ONLY`): Enforce hard read-only lock for the invocation (rejects `--write` with exit code `6`).
 - `--verbose` (`-v`, env `SNCFR_VERBOSE`): Enable verbose timestamped diagnostic logging to `stderr` (covering profile resolution, browser discovery, CDP session probing, Keychain storage, and HTTP request/response status).
 - `--log-file <path>` (env `SNCFR_LOG_FILE`): Append structured timestamped debug logs to `<path>`.
@@ -176,7 +183,7 @@ Commands that accept a `<TICKET>` identifier accept any ticket number, with one 
 
 ### 5.4 Specialized Sub-Namespaces
 
-- **`sncfr auth <login|status|import|logout|profiles>`** — Manage authentication and instance profiles.
+- **`sncfr auth <login|refresh|status|import|logout|profiles>`** — Manage authentication, silent headless SSO session refresh, and instance profiles.
 - **`sncfr approvals <list|show|approve|reject>`** — Inspect pending approvals (`sysapproval_approver`) for `@me` and approve/reject (requires `--write`).
   - `list` (APR-1..3) sends two queries at once: `approver=<me>` and `group.assignment_groupIN<@my-groups sys_ids>` (both with the `--state` filter, default `requested`, and `ORDERBYDESCsys_created_on`). Rows are deduplicated by `sys_id`, newest first, and each carries `linked_by: user | group | both`. Rows also carry `group`, `document_id`, and `source_table`. `--all-users` drops both linkage predicates and sends one query. A 403 on the group query keeps the user rows and adds a `warnings[]` entry. The envelope gains `group_query`. The dossier's approvals sub-request adds `document_id` and `source_table`.
   - `approve`/`reject` act only on an approval in state `requested` whose `approver` is `@me` or whose `group.assignment_group` is one of `@my-groups`. Given a ticket, exactly one such approval must exist: none → exit `5` listing the approvals found, more than one → exit `2` listing candidates (re-run with the approval `sys_id`). A directly given approval `sys_id` must meet the same rule. Another approver's record or a non-pending record is never a write target.
@@ -270,6 +277,7 @@ default_profile = "prod"
 [profiles.prod]
 instance = "https://mycompany.service-now.com"
 auth_method = "sso"
+auto_refresh = "interactive" # "never" | "interactive" (default) | "silent" (§3.2)
 read_only = false # Set to true to hard-block --write on this profile
 pack = "packs/mycompany.pack.toml" # Optional Instance Pack (§7.3): single path or ordered array `["packs/org.pack.toml", "packs/dev.pack.toml"]`; relative to this file's directory
 pack_locked = false # Set to true to reject --pack / SNCFR_PACK overrides
@@ -297,7 +305,7 @@ watched = { table = "task", query = "watch_listLIKEjavascript:gs.getUserID()^act
 An Instance Pack is a TOML file of per-instance facts. Full schema and semantics: [`docs/specs/brownfield-instance-support.md`](specs/brownfield-instance-support.md) §Pack schema.
 
 - **Layers**: the bundled `ootb` pack (`src/pack/ootb.pack.toml`, the only pack in the binary and the single source of built-in defaults) ⊕ the profile's `pack =` (a single path string or an ordered non-empty array of path strings, applied in declared order) ⊕ `--pack` / `SNCFR_PACK`. Facts replace by key, a user choice set replaces the `ootb` set whole, and `[remove]` deletes keys after its layer is merged.
-- **Safety keys merge as a strictest union**: `allow_credentials_file = false` wins, `status = "draft"` on any non-`ootb` layer keeps the merged pack in `draft`, the first `agent_write_marker` sticks, the lowest `max_requests_per_minute` wins, and `instances` is the intersection. No pack key can clear `read_only`, and user packs cannot set `core.known_free_text`.
+- **Safety keys merge as a strictest union**: `allow_credentials_file = false` wins, `allow_silent_refresh = false` wins, `status = "draft"` on any non-`ootb` layer keeps the merged pack in `draft`, the first `agent_write_marker` sticks, the lowest `max_requests_per_minute` wins, and `instances` is the intersection. No pack key can clear `read_only`, and user packs cannot set `core.known_free_text`.
 - **Strict parsing**: unknown keys at any depth, a wrong type, or an unsupported `schema_version` major fail with `PACK_INVALID` (exit `2`), reported as `<file>:<line>:<col>: <message>`.
 - **Load order**: the pack loads before the credential store is chosen on every command.
 - **Identity**: the merged pack has a SHA-256 hash (`sha256:<12 hex>` in human output).

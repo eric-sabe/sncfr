@@ -51,3 +51,27 @@ Meanwhile:
   - Because pack safety keys are a strictest union across layers (ADR-0004), any loaded layer setting it wins.
   - With it set, every command, including each `auth` subcommand, exits 2 before opening, reading, creating, or writing the file named by `SNCFR_CREDENTIALS_FILE`.
   - To make that guarantee hold, the pack is loaded before the credential store is selected.
+
+## Amendment (2026-12-17, `#128`): Silent Headless SSO Refresh (`sncfr auth refresh`) & Opt-In `auto_refresh`
+
+**Context.** ServiceNow `JSESSIONID` idle timeouts (30–60 minutes) are typically much shorter than corporate IdP session cookies persisted in the isolated browser profile (hours to days). In non-interactive / agent sessions (`!isatty` or `--no-interactive`), interactive `--app` re-auth is disabled, causing frequent exit `3` (`AUTH_EXPIRED`) interruptions even when the isolated profile can silently re-establish a ServiceNow session without user interaction.
+
+**Decision.**
+1. **`sncfr auth refresh [--browser PATH] [--timeout SECS] [--force]`**:
+   - Launches the managed Chromium browser with `--headless=new` (never legacy `--headless`), `--user-data-dir=<profile_dir>`, ephemeral loopback `--remote-debugging-port=<port>`, `--no-first-run`, `--no-default-browser-check`, and the instance URL.
+   - **Preconditions (fail fast with exit `3` before spawning Chromium)**:
+     - Profile must use `AuthMethod::Sso`.
+     - Unless `--force` is given, probes the stored session first and returns success (`refreshed: false`) without launching a browser when already valid.
+     - Requires `browser_profile_dir(&instance_key)` to already exist from a prior interactive `sncfr auth login` (never bootstraps a brand-new login silently; returns `AuthRequired` exit `3` if missing).
+   - **Concurrency guard**: Acquires an advisory lockfile (`.sncfr-auth.lock` via `flock` on Unix) inside `browser_profile_dir` so concurrent agent invocations do not collide on Chromium's `SingletonLock` or `DevToolsActivePort`. After acquiring the lock, re-reads `CredentialStore` and re-probes session validity (unless `--force`) so a second waiter reuses a refresh just completed by the first process without spawning a second browser.
+   - **Fail-fast & cleanup**: Reuses `capture_session_via_cdp` with a short bounded timeout (default `15` s, allowed `5..=60` s). If the page requires interactive login/MFA or does not reach a verified non-guest ServiceNow session + `g_ck` before timeout, terminates the child browser cleanly (`Browser.close` + `kill`) and exits `3` (`AUTH_EXPIRED`).
+   - **No config rewrite**: Stores refreshed cookies + `g_ck` in `CredentialStore` (honoring `allow_credentials_file = false`) and never modifies `config.toml`.
+2. **Opt-in `auto_refresh` policy (`never | interactive | silent`)**:
+   - Configured per profile (`auto_refresh = "interactive"` default), overridden by `--auto-refresh <mode>`, `--no-auto-refresh`, or `SNCFR_AUTO_REFRESH`.
+   - `never`: never auto-launch any browser on `AuthRequired`/`AuthExpired`, even in a TTY.
+   - `interactive` (default, backwards compatible): existing interactive TTY `--app` re-auth when `is_stdin_tty && is_stdout_tty && !cli.no_interactive`.
+   - `silent`: on `AuthExpired` (never on missing `AuthRequired`), even when `!isatty` or `--no-interactive`, attempts one bounded silent headless refresh and retries a **read-only** command once. If an interactive TTY is also available (`!cli.no_interactive && is_stdin_tty && is_stdout_tty`) and silent refresh fails (e.g., MFA required), falls back to the visible `--app` login window.
+   - **Mutation safety invariant**: `sncfr` **never** auto-refreshes and retries a mutating command (`cli.command.requests_write()`). On `AuthExpired` during a write command, it fails closed with exit `3` so no mutation is ever double-submitted.
+3. **Organization control (`[auth] allow_silent_refresh`)**:
+   - New strictest-union pack safety key (`false` wins across all layers, matching `allow_credentials_file` in ADR-0004).
+   - When `allow_silent_refresh = false`, both `sncfr auth refresh` and `auto_refresh = "silent"` are refused with exit `2` before launching any browser.

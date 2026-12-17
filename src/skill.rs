@@ -351,7 +351,7 @@ sncfr attachments INC0010042 --download --out-dir ./tmp-attachments\n\
 ## Exit Codes & Error Handling\n\n\
 - `0`: Success (`OK` or `DRY_RUN_OK`).\n\
 - `2`: `INVALID_ARGS` / `VALIDATION_ERROR` (inspect `valid_choices` in the JSON error output).\n\
-- `3`: `AUTH_EXPIRED` / `AUTH_REQUIRED` (instruct the user to run `sncfr auth login`).\n\
+- `3`: `AUTH_EXPIRED` / `AUTH_REQUIRED` (run `sncfr auth refresh` for silent SSO refresh if an isolated profile exists, or instruct the user to run `sncfr auth login`).\n\
 - `4`: `ACL_FORBIDDEN` (run `sncfr doctor` to inspect non-admin table permissions).\n\
 - `5`: `NOT_FOUND`.\n\
 - `6`: `READ_ONLY_LOCKED` (`SNCFR_READ_ONLY` or profile `read_only = true` is active).\n\
@@ -626,6 +626,7 @@ mod tests {
             instance_url: url::Url::parse("https://example.service-now.com").expect("url"),
             instance_key: "example.service-now.com".to_string(),
             auth_method: crate::config::AuthMethod::Sso,
+            auto_refresh: crate::config::AutoRefreshMode::Interactive,
             username: None,
             read_only_lock_reason: None,
             views: std::collections::BTreeMap::new(),

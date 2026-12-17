@@ -496,6 +496,47 @@ instances = ["dev.example.service-now.com"]
     }
 
     #[test]
+    fn allow_silent_refresh_is_strictest_union_across_layers() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let deny_pack = dir.path().join("deny.pack.toml");
+        let allow_pack = dir.path().join("allow.pack.toml");
+
+        std::fs::write(
+            &deny_pack,
+            r#"schema_version = 1
+pack_version = "1.0"
+name = "deny-silent"
+instances = ["example.service-now.com"]
+
+[auth]
+allow_silent_refresh = false
+"#,
+        )
+        .expect("write deny");
+        std::fs::write(
+            &allow_pack,
+            r#"schema_version = 1
+pack_version = "1.0"
+name = "allow-silent"
+instances = ["example.service-now.com"]
+
+[auth]
+allow_silent_refresh = true
+"#,
+        )
+        .expect("write allow");
+
+        assert!(ootb_merged().safety.allow_silent_refresh);
+
+        let merged =
+            load_layers(&[deny_pack, allow_pack.clone()], None).expect("load deny + allow");
+        assert!(!merged.safety.allow_silent_refresh);
+
+        let allowed_only = load_layers(&[allow_pack], None).expect("load allow only");
+        assert!(allowed_only.safety.allow_silent_refresh);
+    }
+
+    #[test]
     fn line_col_is_one_based() {
         assert_eq!(line_col("ab\ncd", 0), (1, 1));
         assert_eq!(line_col("ab\ncd", 4), (2, 2));

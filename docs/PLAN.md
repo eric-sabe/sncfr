@@ -124,3 +124,9 @@ Order: H → P0 → P1 → P2 → P2.5 → P5 → P9/P9.5 → P10. P3 → P4 →
 | P6 | `kb push` dry-run, `doctor` KB lines | Done |
 | P7 | Apply spike findings, `kb push --write` to drafts, attachment upload | Done |
 | P8 | Skill section, `docs/kb/`, release 0.3.0 | Done |
+
+## Post-0.3.0 Enhancements
+
+- **0.3.1** (`#125`): Row-level `sys_journal_field` ACL 200-empty inline journal fallback in ticket dossiers (`ADR-0003` amendment).
+- **0.3.2** (`#126`, `#127`): Multi-layer profile Instance Packs (`pack = [...]`) and `draft` strictest-union (`ADR-0004` amendment).
+- **Silent SSO Refresh (`#128`)**: `sncfr auth refresh` (`--headless=new`, `.sncfr-auth.lock`), opt-in `auto_refresh` (`never | interactive | silent`), mutation no-retry invariant, and `[auth] allow_silent_refresh` pack safety key (`ADR-0001` amendment).

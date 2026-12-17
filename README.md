@@ -49,10 +49,10 @@ cargo install --git https://github.com/eric-sabe/sncfr.git
 ```
 
 > [!IMPORTANT]
-> Latest release: **0.3.2** (Knowledge Base Markdown Sync `sncfr kb`, multi-layer profile Instance Packs, and row-level `sys_journal_field` ACL inline fallback). To pin a release tag:
+> Latest release: **0.3.3** (Silent SSO session refresh `sncfr auth refresh` & opt-in `auto_refresh`, multi-layer profile Instance Packs, and Knowledge Base Markdown Sync `sncfr kb`). To pin a release tag:
 >
 > ```bash
-> cargo install --git https://github.com/eric-sabe/sncfr.git --tag v0.3.2
+> cargo install --git https://github.com/eric-sabe/sncfr.git --tag v0.3.3
 > ```
 >
 > Read [Behavior changes from 0.1.x](#behavior-changes-from-01x) before upgrading from 0.1.x.
@@ -160,6 +160,9 @@ Changes in 0.2.0 that existing users and agents will notice. Design and rational
 ```bash
 # Launches an isolated --app window in your managed browser, captures session + g_ck token into OS Keychain, and closes automatically
 sncfr auth login --instance https://mycompany.service-now.com --profile prod
+
+# Silently refresh an expired ServiceNow SSO session headlessly using the existing isolated profile (or opt in via `auto_refresh = "silent"`)
+sncfr auth refresh --profile prod
 
 # Or import a "Copy as cURL" snippet from browser DevTools in headless environments
 pbpaste | sncfr auth import --profile prod

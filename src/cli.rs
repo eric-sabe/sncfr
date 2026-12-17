@@ -38,6 +38,14 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub no_interactive: bool,
 
+    /// Automatic SSO refresh policy on `AUTH_EXPIRED` (`never`, `interactive`, `silent`)
+    #[arg(long, global = true, env = "SNCFR_AUTO_REFRESH", value_enum)]
+    pub auto_refresh: Option<crate::config::AutoRefreshMode>,
+
+    /// Shorthand for `--auto-refresh never` (never auto-launch any browser on auth expiry)
+    #[arg(long, global = true)]
+    pub no_auto_refresh: bool,
+
     /// Enforce hard read-only lock for this invocation (rejects `--write` with exit code 6)
     #[arg(
         long,
@@ -86,6 +94,23 @@ impl Cli {
         } else {
             self.output
         }
+    }
+
+    /// Resolves the effective [`crate::config::AutoRefreshMode`] with precedence:
+    /// `--no-auto-refresh` > `--auto-refresh` / `SNCFR_AUTO_REFRESH` > profile `auto_refresh` > `interactive`.
+    pub fn effective_auto_refresh(
+        &self,
+        profile: Option<&crate::config::ResolvedProfile>,
+    ) -> crate::config::AutoRefreshMode {
+        if self.no_auto_refresh {
+            return crate::config::AutoRefreshMode::Never;
+        }
+        if let Some(mode) = self.auto_refresh {
+            return mode;
+        }
+        profile.map_or(crate::config::AutoRefreshMode::Interactive, |p| {
+            p.auto_refresh
+        })
     }
 }
 
@@ -790,6 +815,9 @@ pub enum AuthCommands {
     /// Launch an isolated managed browser `--app` window via CDP to complete Corporate SSO and store session in OS Keychain
     Login(AuthLoginArgs),
 
+    /// Silently refresh an expired SSO session headlessly (`--headless=new`) using an existing isolated browser profile
+    Refresh(AuthRefreshArgs),
+
     /// Verify active session status and display `@me` user and group identity
     Status,
 
@@ -812,6 +840,17 @@ pub struct AuthLoginArgs {
     /// Timeout in seconds waiting for interactive SSO completion
     #[arg(long, default_value_t = 180)]
     pub timeout_secs: u64,
+}
+
+#[derive(Debug, Clone, Default, Args)]
+pub struct AuthRefreshArgs {
+    /// Explicit path to Chromium/Chrome/Edge/Brave executable
+    #[arg(long)]
+    pub browser: Option<PathBuf>,
+
+    /// Refresh even if the stored session is currently valid
+    #[arg(long)]
+    pub force: bool,
 }
 
 #[derive(Debug, Clone, Args)]
